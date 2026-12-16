@@ -19,6 +19,7 @@ const state = {
   slices: [],
   notesBySliceId: {},
   currentSliceId: null,
+  viewMode: 'editorial', // 'editorial' | 'wikipedia' | 'user'
   navMode: 'timeline', // 'timeline' | 'calendar'
   calYear: 1825,
   calMonth: 12,
@@ -125,6 +126,7 @@ async function selectSlice(sliceId) {
   closeDrawer();
   const slice = state.slices.find((s) => s.id === sliceId);
   if (slice) {
+    state.viewMode = slice.record_origin === 'editorial_seed' ? 'editorial' : 'user';
     state.calYear = slice.year;
     state.calMonth = slice.month || 1;
   }
@@ -349,6 +351,8 @@ let activeWikiRequestId = 0;
 
 async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
   const reqId = ++activeWikiRequestId;
+  state.viewMode = 'wikipedia';
+  state.currentSliceId = null;
   state.wikiLoading = true;
   state.wikiLive = null;
   state.wikiError = null;
@@ -932,6 +936,56 @@ function renderBentoWorkspace() {
     `;
   } else if (state.wikiError) {
     wikiHtml = `<div class="people-section" style="border-left:4px solid var(--danger);margin-bottom:20px;">${escapeHtml(state.wikiError)}</div>`;
+  }
+
+  if (state.viewMode === 'wikipedia') {
+    els.sliceWorkspace.innerHTML = wikiHtml;
+    document.getElementById('btn-wiki-create-manual')?.addEventListener('click', () => {
+      openBuilderModal(null, null, state.wikiLive?.selectedYear || '', '');
+    });
+    document.getElementById('btn-save-wiki-slice')?.addEventListener('click', async () => {
+      if (!state.wikiLive) return;
+      const wl = state.wikiLive;
+      const firstEv = wl.events[0];
+      const regions = ALL_REGIONS.map((regName, rIdx) => {
+        const spheres = {};
+        SPHERES.forEach((sp, sIdx) => {
+          const ev = wl.events[(rIdx + sIdx) % Math.max(1, wl.events.length)] || firstEv;
+          spheres[sp.id] = {
+            title: ev ? ev.title : 'Событие дня',
+            fact: ev ? ev.extract : 'Импортировано из Wikipedia On This Day.',
+            detail: ev ? `${ev.year} г.` : '',
+            source: ev?.url || 'Wikipedia On This Day API',
+          };
+        });
+        return { region: regName, spheres };
+      });
+      const saved = await storage.createSlice({
+        exact_date: `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.selectedYear} г.`,
+        year: wl.selectedYear,
+        month: wl.month,
+        day: wl.day,
+        is_turning_point: false,
+        era_label: `Архивный день: ${wl.day} ${MONTHS_RU[wl.month - 1]}`,
+        query_context: `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.selectedYear} Wikipedia`,
+        regions_data: regions,
+        cross_links: [],
+        birthdays_and_figures: wl.births,
+        record_origin: 'api_imported',
+      });
+      await storage.logEvent('wiki_slice_saved', { month: wl.month, day: wl.day, slice_id: saved.id });
+      state.wikiLive = null;
+      await loadAllData();
+      await selectSlice(saved.id);
+      showToast('Архивный день сохранён в ваш атлас');
+    });
+    els.sliceWorkspace.querySelectorAll('.person-card[data-wiki-person-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = state.wikiLive?.births?.[Number(btn.dataset.wikiPersonIdx)];
+        if (p) openPersonDrawer(`${state.wikiLive.day} ${MONTHS_RU[state.wikiLive.month - 1]}`, p);
+      });
+    });
+    return;
   }
 
   els.sliceWorkspace.innerHTML = `
