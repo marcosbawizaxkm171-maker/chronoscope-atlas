@@ -28,6 +28,7 @@ const state = {
   highlightedTargets: [],
   studyMode: false,
   revealedCards: new Set(),
+  isWikiMode: false,
   wikiLive: null,
   wikiLoading: false,
   wikiError: null,
@@ -123,6 +124,7 @@ async function loadAllData() {
 
 async function selectSlice(sliceId) {
   activeWikiRequestId++;
+  state.isWikiMode = false;
   state.wikiLive = null;
   state.wikiLoading = false;
   state.wikiError = null;
@@ -356,11 +358,14 @@ let activeWikiRequestId = 0;
 
 async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
   const reqId = ++activeWikiRequestId;
+  state.isWikiMode = true;
+  state.currentSliceId = null;
   state.wikiLoading = true;
   state.wikiLive = null;
   state.wikiError = null;
   state.highlightedTargets = [];
   closeDrawer();
+  renderSynchronizer();
   renderBentoWorkspace();
 
   try {
@@ -374,9 +379,11 @@ async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
       state.wikiLive = { ...wikiData, selectedYear: targetYear, hasExplicitYear };
       await storage.logEvent('wiki_api_fetched', { month, day, success: true, lang: wikiData.langUsed });
     }
+    renderSynchronizer();
     renderBentoWorkspace();
   } catch (err) {
     if (reqId !== activeWikiRequestId) return;
+    state.isWikiMode = false;
     state.wikiLoading = false;
     state.wikiLive = null;
     state.wikiError =
@@ -509,37 +516,62 @@ function renderSynchronizer() {
     </div>
   `;
 
-  const crossLinks = (slice.cross_links || []).map((cl) =>
-    typeof cl === 'string' ? { text: cl, targets: [] } : cl
-  );
-
-  els.syncSummary.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-      <p class="eyebrow" style="margin:0;">СВОДКА-ДОСЬЕ ДНЯ</p>
-      ${slice.is_turning_point ? '<span class="turning-badge">★ ПЕРЕЛОМНЫЙ РУБЕЖ</span>' : ''}
-    </div>
-    <div class="sync-summary-date">${escapeHtml(slice.exact_date || `${slice.year} г.`)}</div>
-    <h2 class="sync-summary-era">${escapeHtml(slice.era_label)}</h2>
-    <div class="sync-links-preview">
+  if (state.isWikiMode) {
+    const wl = state.wikiLive;
+    const dateTitle = wl
+      ? `${wl.day} ${MONTHS_RU[wl.month - 1]}${wl.hasExplicitYear ? ` ${wl.selectedYear} г.` : ''}`
+      : 'Загрузка даты...';
+    const digest = wl
+      ? wl.events.slice(0, 3).map((e) => `• ${e.year} г. — ${e.title}`).join('<br>')
+      : '';
+    els.syncSummary.innerHTML = `
+      <p class="eyebrow" style="margin:0 0 6px;">СВОДКА-ДОСЬЕ ДНЯ (WIKIPEDIA LIVE)</p>
+      <div class="sync-summary-date">${escapeHtml(dateTitle)}</div>
+      <div style="font-size:13px;color:var(--text-secondary);background:var(--bg-base);padding:10px 12px;border-radius:10px;border-left:3px solid var(--cat-politics);margin:10px 0;">
+        Сводка сформирована автоматически по материалам открытых архивов Википедии. Эта дата пока не входит в авторский редакционный фонд «Хроноскопа», поэтому хроника событий и список современников собраны в реальном времени из энциклопедических источников.
+      </div>
       ${
-        crossLinks.length
-          ? crossLinks
-              .map(
-                (cl, idx) => `
-              <button type="button" class="sync-link-item" data-link-idx="${idx}">
-                🔗 ${escapeHtml(cl.text)}
-              </button>
-            `
-              )
-              .join('')
-          : '<div style="font-size:13px;color:var(--text-secondary);">Синхронные связи для этой даты можно добавить в конструкторе.</div>'
+        wl
+          ? `<div style="font-size:13px;margin-bottom:12px;">
+              <strong>Найдено событий:</strong> ${wl.events.length} · <strong>Современников:</strong> ${wl.births.length}
+              <div style="margin-top:6px;color:var(--text-secondary);font-size:12.5px;">${digest}</div>
+            </div>`
+          : ''
       }
-    </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;">
-      <button type="button" class="btn-accent" id="btn-export-pdf">📄 Скачать полную историю дня (PDF)</button>
-      <button type="button" class="btn-ghost" id="btn-sync-clone">Создать свой срез</button>
-    </div>
-  `;
+    `;
+  } else {
+    const crossLinks = (slice.cross_links || []).map((cl) =>
+      typeof cl === 'string' ? { text: cl, targets: [] } : cl
+    );
+
+    els.syncSummary.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <p class="eyebrow" style="margin:0;">СВОДКА-ДОСЬЕ ДНЯ</p>
+        ${slice.is_turning_point ? '<span class="turning-badge">★ ПЕРЕЛОМНЫЙ РУБЕЖ</span>' : ''}
+      </div>
+      <div class="sync-summary-date">${escapeHtml(slice.exact_date || `${slice.year} г.`)}</div>
+      <h2 class="sync-summary-era">${escapeHtml(slice.era_label)}</h2>
+      <div class="sync-links-preview">
+        ${
+          crossLinks.length
+            ? crossLinks
+                .map(
+                  (cl, idx) => `
+                <button type="button" class="sync-link-item" data-link-idx="${idx}">
+                  🔗 ${escapeHtml(cl.text)}
+                </button>
+              `
+                )
+                .join('')
+            : '<div style="font-size:13px;color:var(--text-secondary);">Синхронные связи для этой даты можно добавить в конструкторе.</div>'
+        }
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn-accent" id="btn-export-pdf">📄 Скачать полную историю дня (PDF)</button>
+        <button type="button" class="btn-ghost" id="btn-sync-clone">Создать свой срез</button>
+      </div>
+    `;
+  }
 
   els.syncControls.querySelectorAll('.sync-tab[data-navmode]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -782,11 +814,16 @@ function maskTextForStudy(text, year) {
 }
 
 function renderBentoWorkspace() {
-  const slice = state.slices.find((s) => s.id === state.currentSliceId);
-  if (!slice) {
-    els.sliceWorkspace.innerHTML = '<p>Срезы не найдены.</p>';
-    return;
+  if (state.isWikiMode) {
+    // Будет отрендерено ниже через wikiHtml
+  } else {
+    const slice = state.slices.find((s) => s.id === state.currentSliceId);
+    if (!slice) {
+      els.sliceWorkspace.innerHTML = '<p>Срезы не найдены.</p>';
+      return;
+    }
   }
+  const slice = state.slices.find((s) => s.id === state.currentSliceId);
 
   const sessionId = getSessionId();
   const isOwner = slice.record_origin === 'user_generated' && slice.owner_session_id === sessionId;
@@ -918,6 +955,51 @@ function renderBentoWorkspace() {
     `;
   } else if (state.wikiError) {
     wikiHtml = `<div class="people-section" style="border:1px solid #C85A3B;border-left:4px solid #C85A3B;background:#FAF8F3;margin-bottom:20px;"><strong>Внешний архив временно недоступен</strong> — проверьте подключение к интернету. Ниже показаны ближайшие доступные материалы из редакционного фонда «Хроноскопа».</div>`;
+  }
+
+  if (state.isWikiMode) {
+    els.sliceWorkspace.innerHTML = wikiHtml;
+    document.getElementById('btn-wiki-create-manual')?.addEventListener('click', () => {
+      openBuilderModal(null, null, state.wikiLive?.selectedYear || '', '');
+    });
+    document.getElementById('btn-save-wiki-slice')?.addEventListener('click', async () => {
+      if (!state.wikiLive) return;
+      const wl = state.wikiLive;
+      const firstEv = wl.events[0];
+      const regions = ALL_REGIONS.map((regName, rIdx) => {
+        const spheres = {};
+        SPHERES.forEach((sp, sIdx) => {
+          const ev = wl.events[(rIdx + sIdx) % Math.max(1, wl.events.length)] || firstEv;
+          spheres[sp.id] = {
+            title: ev ? ev.title : 'Событие дня',
+            fact: ev ? ev.extract : 'Импортировано из Wikipedia On This Day.',
+            detail: ev ? `${ev.year} г.` : '',
+            source: ev?.url || 'Wikipedia On This Day API',
+          };
+        });
+        return { region: regName, spheres };
+      });
+      const saved = await storage.createSlice({
+        exact_date: `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.selectedYear} г.`,
+        year: wl.selectedYear,
+        month: wl.month,
+        day: wl.day,
+        is_turning_point: false,
+        era_label: `Архивный день: ${wl.day} ${MONTHS_RU[wl.month - 1]}`,
+        query_context: `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.selectedYear} Wikipedia`,
+        regions_data: regions,
+        cross_links: [],
+        birthdays_and_figures: wl.births,
+        record_origin: 'api_imported',
+      });
+      await storage.logEvent('wiki_slice_saved', { month: wl.month, day: wl.day, slice_id: saved.id });
+      state.isWikiMode = false;
+      state.wikiLive = null;
+      await loadAllData();
+      await selectSlice(saved.id);
+      showToast('Архивный день сохранён в ваш атлас');
+    });
+    return;
   }
 
   els.sliceWorkspace.innerHTML = `
