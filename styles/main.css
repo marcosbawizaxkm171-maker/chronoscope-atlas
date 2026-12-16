@@ -1010,10 +1010,17 @@ body {
     grid-row: span 1;
   }
   .ba-container {
-    min-height: 350px;
+    min-height: 360px;
   }
   .ba-inner {
-    padding: 24px 20px;
+    padding: 16px 20px;
+  }
+  .ba-inner h3 {
+    font-size: 16px;
+  }
+  .ba-inner p,
+  .ba-inner li {
+    font-size: 13.5px;
   }
 }
 
