@@ -354,6 +354,73 @@ function parseDateFromQuery(q) {
   return null;
 }
 
+const WORLD_POP_POINTS = [
+  [1, 200],
+  [1000, 310],
+  [1492, 450],
+  [1700, 610],
+  [1800, 990],
+  [1825, 1120],
+  [1861, 1300],
+  [1900, 1650],
+  [1917, 1830],
+  [1939, 2300],
+  [1953, 2660],
+  [1961, 3070],
+  [1995, 5740],
+  [2026, 8270],
+];
+
+function estimateWorldPopulationMillions(year) {
+  const y = Number(year) || 1825;
+  if (y <= WORLD_POP_POINTS[0][0]) return WORLD_POP_POINTS[0][1];
+  const last = WORLD_POP_POINTS[WORLD_POP_POINTS.length - 1];
+  if (y >= last[0]) return last[1];
+  for (let i = 0; i < WORLD_POP_POINTS.length - 1; i++) {
+    const [y1, p1] = WORLD_POP_POINTS[i];
+    const [y2, p2] = WORLD_POP_POINTS[i + 1];
+    if (y >= y1 && y <= y2) {
+      const t = (y - y1) / (y2 - y1);
+      return Math.round(p1 + t * (p2 - p1));
+    }
+  }
+  return 1120;
+}
+
+function renderPopulationWidget(year) {
+  const y = Number(year) || 1825;
+  const millions = estimateWorldPopulationMillions(y);
+  const formatted =
+    millions >= 1000
+      ? `~${(millions / 1000).toFixed(2).replace('.', ',')} млрд человек`
+      : `~${millions} млн человек`;
+  const todayMillions = 8270;
+  const pct = Math.min(100, Math.max(2, Math.round((millions / todayMillions) * 100)));
+  const ratio = (todayMillions / millions).toFixed(1).replace('.', ',');
+  const compareText =
+    y >= 2000
+      ? `${pct}% от современного населения планеты (~8,27 млрд)`
+      : `Это в ${ratio} раза меньше, чем население планеты сегодня`;
+
+  return `
+    <div style="background:#FAF8F3;border:1px solid #D6D1C4;border-radius:12px;padding:12px 14px;margin:12px 0;">
+      <div style="font-size:12px;font-weight:700;color:var(--text-primary);margin-bottom:4px;">
+        🌍 Население Земли в ${y} году
+      </div>
+      <div style="font-family:var(--font-display);font-size:20px;font-weight:600;color:var(--accent);line-height:1.2;">
+        ${formatted}
+      </div>
+      <div style="font-size:11px;color:var(--text-secondary);margin-bottom:8px;">
+        оценка исторической демографии ООН / HYDE
+      </div>
+      <div style="height:6px;background:#E5E0D5;border-radius:999px;overflow:hidden;margin-bottom:6px;">
+        <div style="width:${pct}%;height:100%;background:var(--accent);border-radius:999px;"></div>
+      </div>
+      <div style="font-size:11.5px;color:var(--text-secondary);">${compareText}</div>
+    </div>
+  `;
+}
+
 let activeWikiRequestId = 0;
 
 async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
@@ -371,7 +438,6 @@ async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
   try {
     const wikiData = await fetchOnThisDay(month, day);
     if (reqId !== activeWikiRequestId) return;
-    state.wikiLoading = false;
     if (!wikiData.events.length && !wikiData.births.length) {
       state.wikiError = 'По этой дате в архиве Википедии событий не найдено — вы можете создать свой срез.';
       await storage.logEvent('wiki_api_fetched', { month, day, success: false });
@@ -379,12 +445,9 @@ async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
       state.wikiLive = { ...wikiData, selectedYear: targetYear, hasExplicitYear };
       await storage.logEvent('wiki_api_fetched', { month, day, success: true, lang: wikiData.langUsed });
     }
-    renderSynchronizer();
-    renderBentoWorkspace();
   } catch (err) {
     if (reqId !== activeWikiRequestId) return;
     state.isWikiMode = false;
-    state.wikiLoading = false;
     state.wikiLive = null;
     state.wikiError =
       'Внешний архив временно недоступен — проверьте подключение к интернету. Ниже показаны ближайшие доступные материалы из редакционного фонда «Хроноскопа».';
@@ -400,7 +463,6 @@ async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
         }
       }
       state.currentSliceId = nearest.id;
-      renderSynchronizer();
     }
 
     await storage.logEvent('wiki_api_error', {
@@ -408,8 +470,13 @@ async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
       day,
       reason: err?.message || 'offline_or_network_error',
     });
-    renderBentoWorkspace();
     showToast('Внешний архив временно недоступен — показаны ближайшие события из фонда', true);
+  } finally {
+    if (reqId === activeWikiRequestId) {
+      state.wikiLoading = false;
+      renderSynchronizer();
+      renderBentoWorkspace();
+    }
   }
 }
 
@@ -532,7 +599,8 @@ function renderSynchronizer() {
       </div>
       ${
         wl
-          ? `<div style="font-size:13px;margin-bottom:12px;">
+          ? `${renderPopulationWidget(wl.selectedYear)}
+            <div style="font-size:13px;margin-bottom:12px;">
               <strong>Найдено событий:</strong> ${wl.events.length} · <strong>Современников:</strong> ${wl.births.length}
               <div style="margin-top:6px;color:var(--text-secondary);font-size:12.5px;">${digest}</div>
             </div>`
@@ -551,6 +619,7 @@ function renderSynchronizer() {
       </div>
       <div class="sync-summary-date">${escapeHtml(slice.exact_date || `${slice.year} г.`)}</div>
       <h2 class="sync-summary-era">${escapeHtml(slice.era_label)}</h2>
+      ${renderPopulationWidget(slice.year)}
       <div class="sync-links-preview">
         ${
           crossLinks.length
@@ -815,15 +884,161 @@ function maskTextForStudy(text, year) {
 
 function renderBentoWorkspace() {
   if (state.isWikiMode) {
-    // Будет отрендерено ниже через wikiHtml
-  } else {
-    const slice = state.slices.find((s) => s.id === state.currentSliceId);
-    if (!slice) {
-      els.sliceWorkspace.innerHTML = '<p>Срезы не найдены.</p>';
-      return;
+    const renderWikiCard = (ev, isExact) => `
+      <article class="bento-card ${isExact ? 'is-turning-point' : ''}">
+        <div>
+          <div class="bento-top" style="margin-bottom:8px;">
+            <span class="bento-region">${ev.year} г.</span>
+            <span class="sphere-badge" data-sphere="politics">${isExact ? '★ Точное совпадение' : 'Wikipedia'}</span>
+          </div>
+          ${ev.thumbnail ? `<img src="${escapeHtml(ev.thumbnail)}" alt="" style="width:100%;height:110px;object-fit:cover;border-radius:8px;margin-bottom:8px;" />` : ''}
+          <h3>${escapeHtml(ev.title)}</h3>
+          <p style="margin-top:6px;">${escapeHtml(ev.extract)}</p>
+        </div>
+        <div class="bento-footer">
+          ${ev.url ? `<a href="${escapeHtml(ev.url)}" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;text-decoration:none;">Первоисточник в Википедии →</a>` : '<span>Архив</span>'}
+        </div>
+      </article>
+    `;
+
+    let wikiHtml = '';
+    if (state.wikiLoading) {
+      wikiHtml = `<div class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">⏳ Загружаем события дня из архивов Википедии...</div>`;
+    } else if (state.wikiLive) {
+      const wl = state.wikiLive;
+      const targetYear = wl.selectedYear;
+      const exactEvents = wl.hasExplicitYear ? wl.events.filter((e) => e.year === targetYear) : [];
+      const otherEvents = wl.hasExplicitYear
+        ? [...wl.events.filter((e) => e.year !== targetYear)].sort((a, b) => Math.abs(a.year - targetYear) - Math.abs(b.year - targetYear))
+        : wl.events;
+      const ddStr = String(wl.day).padStart(2, '0');
+      const mmStr = String(wl.month).padStart(2, '0');
+
+      wikiHtml = `
+        <section class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <div>
+              <p class="eyebrow" style="color:var(--cat-politics);margin-bottom:4px;">WIKIPEDIA LIVE (${wl.langUsed.toUpperCase()})</p>
+              <h3 style="margin:0;font-family:var(--font-display);font-size:18px;">
+                Архивный срез дня: ${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.hasExplicitYear ? targetYear + ' г.' : ''}
+              </h3>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn-accent" id="btn-save-wiki-slice">Сохранить в мой атлас и обогатить</button>
+              <button type="button" class="btn-ghost" id="btn-wiki-create-manual">+ Создать свой срез</button>
+            </div>
+          </div>
+
+          ${
+            wl.hasExplicitYear && exactEvents.length > 0
+              ? `
+            <div class="turning-badge" style="margin-bottom:10px;">★ Точное совпадение: ${targetYear} год</div>
+            <div class="bento-grid" style="margin-bottom:16px;">
+              ${exactEvents.map((ev) => renderWikiCard(ev, true)).join('')}
+            </div>
+            ${
+              otherEvents.length
+                ? `
+              <details style="margin-bottom:16px;">
+                <summary style="cursor:pointer;font-weight:600;color:var(--text-secondary);margin-bottom:10px;">
+                  Другие события этой даты (${ddStr}.${mmStr}) в мировой истории (${otherEvents.length})
+                </summary>
+                <div class="bento-grid">${otherEvents.map((ev) => renderWikiCard(ev, false)).join('')}</div>
+              </details>
+            `
+                : ''
+            }
+          `
+              : `
+            ${
+              wl.hasExplicitYear
+                ? `<p style="margin:0 0 12px;font-size:13px;color:var(--text-secondary);background:var(--bg-base);padding:8px 12px;border-radius:8px;">Прямых записей за ${targetYear} г. в открытом архиве этого дня не найдено — показаны ближайшие по времени события этой даты.</p>`
+                : ''
+            }
+            <div class="bento-grid" style="margin-bottom:16px;">
+              ${otherEvents.map((ev) => renderWikiCard(ev, false)).join('')}
+            </div>
+          `
+          }
+
+          ${
+            wl.births.length
+              ? `
+            <p class="eyebrow" style="margin-bottom:8px;">КТО РОДИЛСЯ В ЭТОТ ДЕНЬ (WIKIPEDIA)</p>
+            <div class="people-grid">
+              ${wl.births
+                .map(
+                  (b) => `
+                <div class="person-card" style="cursor:default;">
+                  <div class="person-avatar">${escapeHtml(b.name.slice(0, 1))}</div>
+                  <div>
+                    <strong style="display:block;font-size:14px;">${escapeHtml(b.name)}</strong>
+                    <span style="display:block;font-size:12px;color:var(--accent);font-weight:600;">${escapeHtml(b.birth)}</span>
+                    <span style="display:block;font-size:12px;color:var(--text-secondary);">${escapeHtml(b.activity)}</span>
+                  </div>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+        </section>
+      `;
+    } else if (state.wikiError) {
+      wikiHtml = `<div class="people-section" style="border:1px solid #C85A3B;border-left:4px solid #C85A3B;background:#FAF8F3;margin-bottom:20px;"><strong>Внешний архив временно недоступен</strong> — проверьте подключение к интернету. Ниже показаны ближайшие доступные материалы из редакционного фонда «Хроноскопа».</div>`;
     }
+
+    els.sliceWorkspace.innerHTML = wikiHtml;
+    document.getElementById('btn-wiki-create-manual')?.addEventListener('click', () => {
+      openBuilderModal(null, null, state.wikiLive?.selectedYear || '', '');
+    });
+    document.getElementById('btn-save-wiki-slice')?.addEventListener('click', async () => {
+      if (!state.wikiLive) return;
+      const wl = state.wikiLive;
+      const firstEv = wl.events[0];
+      const regions = ALL_REGIONS.map((regName, rIdx) => {
+        const spheres = {};
+        SPHERES.forEach((sp, sIdx) => {
+          const ev = wl.events[(rIdx + sIdx) % Math.max(1, wl.events.length)] || firstEv;
+          spheres[sp.id] = {
+            title: ev ? ev.title : 'Событие дня',
+            fact: ev ? ev.extract : 'Импортировано из Wikipedia On This Day.',
+            detail: ev ? `${ev.year} г.` : '',
+            source: ev?.url || 'Wikipedia On This Day API',
+          };
+        });
+        return { region: regName, spheres };
+      });
+      const saved = await storage.createSlice({
+        exact_date: `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.selectedYear} г.`,
+        year: wl.selectedYear,
+        month: wl.month,
+        day: wl.day,
+        is_turning_point: false,
+        era_label: `Архивный день: ${wl.day} ${MONTHS_RU[wl.month - 1]}`,
+        query_context: `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.selectedYear} Wikipedia`,
+        regions_data: regions,
+        cross_links: [],
+        birthdays_and_figures: wl.births,
+        record_origin: 'api_imported',
+      });
+      await storage.logEvent('wiki_slice_saved', { month: wl.month, day: wl.day, slice_id: saved.id });
+      state.isWikiMode = false;
+      state.wikiLive = null;
+      await loadAllData();
+      await selectSlice(saved.id);
+      showToast('Архивный день сохранён в ваш атлас');
+    });
+    return;
   }
+
   const slice = state.slices.find((s) => s.id === state.currentSliceId);
+  if (!slice) {
+    els.sliceWorkspace.innerHTML = '<p>Срезы не найдены.</p>';
+    return;
+  }
 
   const sessionId = getSessionId();
   const isOwner = slice.record_origin === 'user_generated' && slice.owner_session_id === sessionId;
