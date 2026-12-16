@@ -885,10 +885,10 @@ function renderBentoWorkspace() {
         `
         }
 
+        <p class="eyebrow" style="margin-bottom:8px;">ЛЮДИ ЭТОЙ ДАТЫ: КТО РОДИЛСЯ В ЭТОТ ДЕНЬ</p>
         ${
           sortedBirths.length
             ? `
-          <p class="eyebrow" style="margin-bottom:8px;">ЛЮДИ ЭТОЙ ДАТЫ: КТО РОДИЛСЯ В ЭТОТ ДЕНЬ</p>
           <div class="people-grid">
             ${sortedBirths
               .map(
@@ -907,7 +907,7 @@ function renderBentoWorkspace() {
               .join('')}
           </div>
         `
-            : ''
+            : '<p style="margin:0;font-size:13px;color:var(--text-secondary);">Записей о днях рождения за эту дату не найдено.</p>'
         }
       </section>
     `;

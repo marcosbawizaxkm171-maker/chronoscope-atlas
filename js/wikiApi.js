@@ -1,11 +1,16 @@
 // Клиент Wikimedia REST API (On This Day) с кэшированием и fallback ru -> en
 
-const CACHE_KEY = 'chronoscope_wiki_cache_v2';
+const CACHE_KEY = 'wiki_cache_v3_';
 
 function isYearOrCenturyPage(page) {
   const t = (page?.normalizedtitle || page?.title || '').trim();
+  const ext = (page?.extract || '').toLowerCase();
   if (!t) return true;
-  return /^\d+\s*год/i.test(t) || /век$/i.test(t) || /^\d+$/.test(t);
+  if (/^\d{1,4}\s*год/i.test(t) || /век$/i.test(t) || /^\d+$/.test(t)) return true;
+  if (ext.includes('по григорианскому календарю') || ext.includes('невисокосный год') || ext.includes('високосный год')) {
+    return true;
+  }
+  return false;
 }
 
 function pickMeaningfulPage(pages) {
@@ -66,11 +71,9 @@ export async function fetchOnThisDay(month, day) {
   const rawEvents = [...(data.selected || []), ...(data.events || [])];
   const events = rawEvents.map((ev) => {
     const page = pickMeaningfulPage(ev.pages);
-    const cleanText = (ev.text || '').trim();
-    const title = page.normalizedtitle || page.title || cleanText.slice(0, 80);
-    const extract = page.extract && !/високосный год|невисокосный год/i.test(page.extract)
-      ? page.extract
-      : cleanText;
+    const cleanText = (ev.text || '').replace(/\s+/g, ' ').trim();
+    const title = cleanText.length > 90 ? (page.normalizedtitle || page.title || cleanText.slice(0, 85) + '…') : cleanText;
+    const extract = page.extract || cleanText;
     return {
       year: ev.year,
       text: cleanText,
