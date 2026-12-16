@@ -116,6 +116,10 @@ async function loadAllData() {
 }
 
 async function selectSlice(sliceId) {
+  activeWikiRequestId++;
+  state.wikiLive = null;
+  state.wikiLoading = false;
+  state.wikiError = null;
   state.currentSliceId = sliceId;
   state.highlightedTargets = [];
   closeDrawer();
@@ -320,9 +324,10 @@ function parseDateFromQuery(q) {
   if (dotMatch) {
     const day = Number(dotMatch[1]);
     const month = Number(dotMatch[2]);
-    const year = dotMatch[3] ? Number(dotMatch[3]) : new Date().getFullYear();
+    const hasExplicitYear = Boolean(dotMatch[3]);
+    const year = hasExplicitYear ? Number(dotMatch[3]) : new Date().getFullYear();
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return { day, month, year };
+      return { day, month, year, hasExplicitYear };
     }
   }
   // Форматы: "18 мая", "18 мая 1990"
@@ -330,33 +335,41 @@ function parseDateFromQuery(q) {
   if (textMatch) {
     const day = Number(textMatch[1]);
     const word = textMatch[2];
-    const year = textMatch[3] ? Number(textMatch[3]) : new Date().getFullYear();
+    const hasExplicitYear = Boolean(textMatch[3]);
+    const year = hasExplicitYear ? Number(textMatch[3]) : new Date().getFullYear();
     const monthEntry = Object.entries(MONTHS_GENITIVE).find(([prefix]) => word.startsWith(prefix));
     if (monthEntry && day >= 1 && day <= 31) {
-      return { day, month: monthEntry[1], year };
+      return { day, month: monthEntry[1], year, hasExplicitYear };
     }
   }
   return null;
 }
 
-async function loadWikiForDate(month, day, year) {
+let activeWikiRequestId = 0;
+
+async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
+  const reqId = ++activeWikiRequestId;
   state.wikiLoading = true;
   state.wikiLive = null;
   state.wikiError = null;
+  state.highlightedTargets = [];
+  closeDrawer();
   renderBentoWorkspace();
 
   try {
     const wikiData = await fetchOnThisDay(month, day);
+    if (reqId !== activeWikiRequestId) return;
     state.wikiLoading = false;
     if (!wikiData.events.length && !wikiData.births.length) {
       state.wikiError = 'По этой дате в архиве Википедии событий не найдено — вы можете создать свой срез.';
       await storage.logEvent('wiki_api_fetched', { month, day, success: false });
     } else {
-      state.wikiLive = { ...wikiData, selectedYear: year };
+      state.wikiLive = { ...wikiData, selectedYear: targetYear, hasExplicitYear };
       await storage.logEvent('wiki_api_fetched', { month, day, success: true, lang: wikiData.langUsed });
     }
     renderBentoWorkspace();
   } catch {
+    if (reqId !== activeWikiRequestId) return;
     state.wikiLoading = false;
     state.wikiError = 'Внешний архив временно недоступен — показаны ближайшие события из локального фонда.';
     await storage.logEvent('wiki_api_fetched', { month, day, success: false });
@@ -763,16 +776,43 @@ function renderBentoWorkspace() {
   const figures = slice.birthdays_and_figures || [];
   const echo = slice.future_echo;
 
-  const wikiHtml = state.wikiLoading
-    ? `<div class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">⏳ Загружаем события дня из архивов Википедии...</div>`
-    : state.wikiLive
-    ? `
+  const renderWikiCard = (ev, isExact) => `
+    <article class="bento-card ${isExact ? 'is-turning-point' : ''}">
+      <div>
+        <div class="bento-top" style="margin-bottom:8px;">
+          <span class="bento-region">${ev.year} г.</span>
+          <span class="sphere-badge" data-sphere="politics">${isExact ? '★ Точное совпадение' : 'Wikipedia'}</span>
+        </div>
+        ${ev.thumbnail ? `<img src="${escapeHtml(ev.thumbnail)}" alt="" style="width:100%;height:110px;object-fit:cover;border-radius:8px;margin-bottom:8px;" />` : ''}
+        <h3>${escapeHtml(ev.title)}</h3>
+        <p style="margin-top:6px;">${escapeHtml(ev.extract)}</p>
+      </div>
+      <div class="bento-footer">
+        ${ev.url ? `<a href="${escapeHtml(ev.url)}" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;text-decoration:none;">Первоисточник в Википедии →</a>` : '<span>Архив</span>'}
+      </div>
+    </article>
+  `;
+
+  let wikiHtml = '';
+  if (state.wikiLoading) {
+    wikiHtml = `<div class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">⏳ Загружаем события дня из архивов Википедии...</div>`;
+  } else if (state.wikiLive) {
+    const wl = state.wikiLive;
+    const targetYear = wl.selectedYear;
+    const exactEvents = wl.hasExplicitYear ? wl.events.filter((e) => e.year === targetYear) : [];
+    const otherEvents = wl.hasExplicitYear
+      ? [...wl.events.filter((e) => e.year !== targetYear)].sort((a, b) => Math.abs(a.year - targetYear) - Math.abs(b.year - targetYear))
+      : wl.events;
+    const ddStr = String(wl.day).padStart(2, '0');
+    const mmStr = String(wl.month).padStart(2, '0');
+
+    wikiHtml = `
       <section class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
           <div>
-            <p class="eyebrow" style="color:var(--cat-politics);margin-bottom:4px;">WIKIPEDIA LIVE (${state.wikiLive.langUsed.toUpperCase()})</p>
+            <p class="eyebrow" style="color:var(--cat-politics);margin-bottom:4px;">WIKIPEDIA LIVE (${wl.langUsed.toUpperCase()})</p>
             <h3 style="margin:0;font-family:var(--font-display);font-size:18px;">
-              Архивный срез дня из открытых энциклопедий: ${state.wikiLive.day} ${MONTHS_RU[state.wikiLive.month - 1]}
+              Архивный срез дня: ${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.hasExplicitYear ? targetYear + ' г.' : ''}
             </h3>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -781,35 +821,44 @@ function renderBentoWorkspace() {
           </div>
         </div>
 
-        <div class="bento-grid" style="margin-bottom:16px;">
-          ${state.wikiLive.events
-            .map(
-              (ev) => `
-            <article class="bento-card">
-              <div>
-                <div class="bento-top" style="margin-bottom:8px;">
-                  <span class="bento-region">${ev.year} г.</span>
-                  <span class="sphere-badge" data-sphere="politics">Wikipedia</span>
-                </div>
-                ${ev.thumbnail ? `<img src="${escapeHtml(ev.thumbnail)}" alt="" style="width:100%;height:110px;object-fit:cover;border-radius:8px;margin-bottom:8px;" />` : ''}
-                <h3>${escapeHtml(ev.title)}</h3>
-                <p style="margin-top:6px;">${escapeHtml(ev.extract)}</p>
-              </div>
-              <div class="bento-footer">
-                ${ev.url ? `<a href="${escapeHtml(ev.url)}" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;text-decoration:none;">Первоисточник в Википедии →</a>` : '<span>Архив</span>'}
-              </div>
-            </article>
+        ${
+          wl.hasExplicitYear && exactEvents.length > 0
+            ? `
+          <div class="turning-badge" style="margin-bottom:10px;">★ Точное совпадение: ${targetYear} год</div>
+          <div class="bento-grid" style="margin-bottom:16px;">
+            ${exactEvents.map((ev) => renderWikiCard(ev, true)).join('')}
+          </div>
+          ${
+            otherEvents.length
+              ? `
+            <details style="margin-bottom:16px;">
+              <summary style="cursor:pointer;font-weight:600;color:var(--text-secondary);margin-bottom:10px;">
+                Другие события этой даты (${ddStr}.${mmStr}) в мировой истории (${otherEvents.length})
+              </summary>
+              <div class="bento-grid">${otherEvents.map((ev) => renderWikiCard(ev, false)).join('')}</div>
+            </details>
           `
-            )
-            .join('')}
-        </div>
+              : ''
+          }
+        `
+            : `
+          ${
+            wl.hasExplicitYear
+              ? `<p style="margin:0 0 12px;font-size:13px;color:var(--text-secondary);background:var(--bg-base);padding:8px 12px;border-radius:8px;">Прямых записей за ${targetYear} г. в открытом архиве этого дня не найдено — показаны ближайшие по времени события этой даты.</p>`
+              : ''
+          }
+          <div class="bento-grid" style="margin-bottom:16px;">
+            ${otherEvents.map((ev) => renderWikiCard(ev, false)).join('')}
+          </div>
+        `
+        }
 
         ${
-          state.wikiLive.births.length
+          wl.births.length
             ? `
           <p class="eyebrow" style="margin-bottom:8px;">КТО РОДИЛСЯ В ЭТОТ ДЕНЬ (WIKIPEDIA)</p>
           <div class="people-grid">
-            ${state.wikiLive.births
+            ${wl.births
               .map(
                 (b) => `
               <div class="person-card" style="cursor:default;">
@@ -828,10 +877,10 @@ function renderBentoWorkspace() {
             : ''
         }
       </section>
-    `
-    : state.wikiError
-    ? `<div class="people-section" style="border-left:4px solid var(--danger);margin-bottom:20px;">${escapeHtml(state.wikiError)}</div>`
-    : '';
+    `;
+  } else if (state.wikiError) {
+    wikiHtml = `<div class="people-section" style="border-left:4px solid var(--danger);margin-bottom:20px;">${escapeHtml(state.wikiError)}</div>`;
+  }
 
   els.sliceWorkspace.innerHTML = `
     ${wikiHtml}
@@ -1098,7 +1147,7 @@ async function handleSearch(rawQuery) {
       await selectSlice(exact.id);
       return;
     }
-    await loadWikiForDate(parsedDate.month, parsedDate.day, parsedDate.year);
+    await loadWikiForDate(parsedDate.month, parsedDate.day, parsedDate.year, parsedDate.hasExplicitYear);
     return;
   }
 
