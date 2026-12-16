@@ -27,6 +27,7 @@ const state = {
   activeRegions: [...ALL_REGIONS],
   highlightedTargets: [],
   wikiLive: null,
+  wikiLoading: false,
   wikiError: null,
   isSaving: false,
 };
@@ -308,6 +309,62 @@ function renderCalendarHtml(visibleSlices) {
   `;
 }
 
+const MONTHS_GENITIVE = {
+  январ: 1, феврал: 2, март: 3, апрел: 4, ма: 5, июн: 6,
+  июл: 7, август: 8, сентябр: 9, октябр: 10, ноябр: 11, декабр: 12,
+};
+
+function parseDateFromQuery(q) {
+  // Форматы: "18.05", "18.05.1990"
+  const dotMatch = q.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{1,4}))?$/);
+  if (dotMatch) {
+    const day = Number(dotMatch[1]);
+    const month = Number(dotMatch[2]);
+    const year = dotMatch[3] ? Number(dotMatch[3]) : new Date().getFullYear();
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { day, month, year };
+    }
+  }
+  // Форматы: "18 мая", "18 мая 1990"
+  const textMatch = q.toLowerCase().match(/^(\d{1,2})\s+([а-яё]+)(?:\s+(\d{1,4}))?/);
+  if (textMatch) {
+    const day = Number(textMatch[1]);
+    const word = textMatch[2];
+    const year = textMatch[3] ? Number(textMatch[3]) : new Date().getFullYear();
+    const monthEntry = Object.entries(MONTHS_GENITIVE).find(([prefix]) => word.startsWith(prefix));
+    if (monthEntry && day >= 1 && day <= 31) {
+      return { day, month: monthEntry[1], year };
+    }
+  }
+  return null;
+}
+
+async function loadWikiForDate(month, day, year) {
+  state.wikiLoading = true;
+  state.wikiLive = null;
+  state.wikiError = null;
+  renderBentoWorkspace();
+
+  try {
+    const wikiData = await fetchOnThisDay(month, day);
+    state.wikiLoading = false;
+    if (!wikiData.events.length && !wikiData.births.length) {
+      state.wikiError = 'По этой дате в архиве Википедии событий не найдено — вы можете создать свой срез.';
+      await storage.logEvent('wiki_api_fetched', { month, day, success: false });
+    } else {
+      state.wikiLive = { ...wikiData, selectedYear: year };
+      await storage.logEvent('wiki_api_fetched', { month, day, success: true, lang: wikiData.langUsed });
+    }
+    renderBentoWorkspace();
+  } catch {
+    state.wikiLoading = false;
+    state.wikiError = 'Внешний архив временно недоступен — показаны ближайшие события из локального фонда.';
+    await storage.logEvent('wiki_api_fetched', { month, day, success: false });
+    renderBentoWorkspace();
+    showToast(state.wikiError, true);
+  }
+}
+
 async function rollRandomSlice() {
   const pool = state.slices.filter((s) => s.id !== state.currentSliceId);
   if (!pool.length) return;
@@ -482,19 +539,13 @@ function renderSynchronizer() {
     const now = new Date();
     const m = now.getMonth() + 1;
     const d = now.getDate();
-    let best = state.slices[0];
-    let bestDiff = Infinity;
-    for (const s of state.slices) {
-      const diff = Math.abs(((s.month || 1) - m) * 31 + ((s.day || 1) - d));
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        best = s;
-      }
-    }
-    if (best) {
-      await storage.logEvent('calendar_date_selected', { mode: 'today_in_history', year: best.year });
-      await selectSlice(best.id);
-      showToast(`Подобран ближайший срез: ${best.exact_date}`);
+    const exact = state.slices.find((s) => (s.month || 1) === m && (s.day || 1) === d);
+    await storage.logEvent('calendar_date_selected', { mode: 'today_in_history', month: m, day: d });
+    if (exact) {
+      await selectSlice(exact.id);
+      showToast(`Найден срез в фонде: ${exact.exact_date}`);
+    } else {
+      await loadWikiForDate(m, d, now.getFullYear());
     }
   });
 
@@ -514,19 +565,7 @@ function renderSynchronizer() {
 
       // Даты нет в редакционном фонде — запрашиваем Wikipedia On This Day API
       await storage.logEvent('calendar_date_selected', { year: state.calYear, month: state.calMonth, day, source: 'wiki_lookup' });
-      try {
-        const wikiData = await fetchOnThisDay(state.calMonth, day);
-        state.wikiLive = { ...wikiData, selectedYear: state.calYear };
-        state.wikiError = null;
-        await storage.logEvent('wiki_api_fetched', { month: state.calMonth, day, success: true, lang: wikiData.langUsed });
-        renderBentoWorkspace();
-      } catch {
-        state.wikiLive = null;
-        state.wikiError = 'Внешний архив временно недоступен — показаны ближайшие события из локального фонда.';
-        await storage.logEvent('wiki_api_fetched', { month: state.calMonth, day, success: false });
-        renderBentoWorkspace();
-        showToast(state.wikiError, true);
-      }
+      await loadWikiForDate(state.calMonth, day, state.calYear);
     });
   });
 
@@ -724,7 +763,9 @@ function renderBentoWorkspace() {
   const figures = slice.birthdays_and_figures || [];
   const echo = slice.future_echo;
 
-  const wikiHtml = state.wikiLive
+  const wikiHtml = state.wikiLoading
+    ? `<div class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">⏳ Загружаем события дня из архивов Википедии...</div>`
+    : state.wikiLive
     ? `
       <section class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
@@ -734,7 +775,10 @@ function renderBentoWorkspace() {
               Архивный срез дня из открытых энциклопедий: ${state.wikiLive.day} ${MONTHS_RU[state.wikiLive.month - 1]}
             </h3>
           </div>
-          <button type="button" class="btn-accent" id="btn-save-wiki-slice">Сохранить в мой атлас и обогатить</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-accent" id="btn-save-wiki-slice">Сохранить в мой атлас и обогатить</button>
+            <button type="button" class="btn-ghost" id="btn-wiki-create-manual">+ Создать свой срез</button>
+          </div>
         </div>
 
         <div class="bento-grid" style="margin-bottom:16px;">
@@ -946,6 +990,10 @@ function renderBentoWorkspace() {
     });
   });
 
+  document.getElementById('btn-wiki-create-manual')?.addEventListener('click', () => {
+    openBuilderModal(null, null, state.wikiLive?.selectedYear || '', '');
+  });
+
   document.getElementById('btn-save-wiki-slice')?.addEventListener('click', async () => {
     if (!state.wikiLive) return;
     const wl = state.wikiLive;
@@ -1024,7 +1072,7 @@ function initBeforeAfterSlider() {
   });
 }
 
-function handleSearch(rawQuery) {
+async function handleSearch(rawQuery) {
   els.searchError.hidden = true;
   const q = rawQuery.trim();
   if (!q) {
@@ -1038,6 +1086,22 @@ function handleSearch(rawQuery) {
     return;
   }
 
+  const parsedDate = parseDateFromQuery(q);
+  if (parsedDate) {
+    const exact = state.slices.find(
+      (s) =>
+        (s.month || 1) === parsedDate.month &&
+        (s.day || 1) === parsedDate.day &&
+        (!q.match(/\d{3,4}/) || s.year === parsedDate.year)
+    );
+    if (exact) {
+      await selectSlice(exact.id);
+      return;
+    }
+    await loadWikiForDate(parsedDate.month, parsedDate.day, parsedDate.year);
+    return;
+  }
+
   const numericMatch = q.match(/^-?\d+$/);
   if (numericMatch) {
     const yr = Number(q);
@@ -1048,11 +1112,11 @@ function handleSearch(rawQuery) {
     }
     const exact = state.slices.find((s) => s.year === yr);
     if (exact) {
-      selectSlice(exact.id);
+      await selectSlice(exact.id);
       return;
     }
-    openBuilderModal(null, null, yr, q);
-    showToast(`Срез ${yr} года пока не найден — откройте конструктор для создания`);
+    const now = new Date();
+    await loadWikiForDate(now.getMonth() + 1, now.getDate(), yr);
     return;
   }
 
@@ -1066,7 +1130,7 @@ function handleSearch(rawQuery) {
   );
 
   if (found) {
-    selectSlice(found.id);
+    await selectSlice(found.id);
   } else {
     openBuilderModal(null, null, '', q);
     showToast('Точного совпадения нет — создайте новый срез по этой теме');

@@ -21,7 +21,10 @@ function writeCache(cache) {
 async function fetchLang(lang, mm, dd) {
   const url = `https://api.wikimedia.org/feed/v1/wikipedia/${lang}/onthisday/all/${mm}/${dd}`;
   const res = await fetch(url, {
-    headers: { Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      'Api-User-Agent': 'ChronoscopeHistoryAtlas/1.0 (https://github.com/chronoscope)',
+    },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.json();
