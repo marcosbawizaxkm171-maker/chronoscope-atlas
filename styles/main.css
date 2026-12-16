@@ -1010,17 +1010,10 @@ body {
     grid-row: span 1;
   }
   .ba-container {
-    min-height: 360px;
+    min-height: 350px;
   }
   .ba-inner {
-    padding: 16px 20px;
-  }
-  .ba-inner h3 {
-    font-size: 16px;
-  }
-  .ba-inner p,
-  .ba-inner li {
-    font-size: 13.5px;
+    padding: 24px 20px;
   }
 }
 
@@ -1255,4 +1248,100 @@ body {
 body.drawer-open .scroll-top-btn {
   opacity: 0;
   pointer-events: none;
+}
+
+/* Study Mode (Active Recall) */
+.study-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.recall-mask {
+  display: inline-block;
+  background: var(--bg-base);
+  border: 1px dashed var(--accent);
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-family: var(--font-pill);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.recall-mask:hover {
+  background: var(--accent-soft);
+}
+
+.recall-revealed {
+  background: rgba(74, 124, 89, 0.14);
+  color: #2f573b;
+  border-radius: 4px;
+  padding: 0 4px;
+  font-weight: 700;
+}
+
+/* Blitz Trainer */
+.blitz-timer {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+
+.blitz-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 14px 0;
+}
+
+.blitz-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.blitz-card,
+.blitz-slot {
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 12px;
+  font-size: 13.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.blitz-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.blitz-slot.is-correct {
+  border-color: #4a7c59;
+  background: rgba(74, 124, 89, 0.14);
+}
+
+.blitz-slot.is-wrong {
+  border-color: #c85a3b;
+  background: rgba(200, 90, 59, 0.12);
+}
+
+@media (max-width: 640px) {
+  .blitz-grid {
+    grid-template-columns: 1fr;
+  }
 }

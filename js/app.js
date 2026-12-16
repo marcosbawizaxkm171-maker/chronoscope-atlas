@@ -26,6 +26,8 @@ const state = {
   focusedSphere: 'all',
   activeRegions: [...ALL_REGIONS],
   highlightedTargets: [],
+  studyMode: false,
+  revealedCards: new Set(),
   wikiLive: null,
   wikiLoading: false,
   wikiError: null,
@@ -75,6 +77,10 @@ const els = {
   btnSaveBuilder: document.getElementById('btn-save-builder'),
   btnRandomSearch: document.getElementById('btn-random-search'),
   btnScrollTop: document.getElementById('btn-scroll-top'),
+  blitzModal: document.getElementById('blitz-modal'),
+  blitzTimer: document.getElementById('blitz-timer'),
+  blitzBody: document.getElementById('blitz-body'),
+  btnCloseBlitz: document.getElementById('btn-close-blitz'),
   toastContainer: document.getElementById('toast-container'),
   baContainer: document.getElementById('ba-container'),
   baBeforeLayer: document.getElementById('ba-before-layer'),
@@ -128,6 +134,7 @@ async function selectSlice(sliceId) {
     state.calYear = slice.year;
     state.calMonth = slice.month || 1;
   }
+  state.revealedCards = new Set();
   renderSynchronizer();
   renderBentoWorkspace();
   if (slice) {
@@ -764,6 +771,16 @@ function closeDrawer() {
   document.body.classList.remove('drawer-open');
 }
 
+function maskTextForStudy(text, year) {
+  let out = escapeHtml(text);
+  // Маскируем год и имена собственные (слова с заглавной буквы не в начале предложения)
+  out = out.replace(new RegExp(`\\b${year}\\b`, 'g'), `<span class="recall-mask" data-answer="${year}">[ ? Нажми, чтобы проверить ]</span>`);
+  out = out.replace(/([,;:]\s+|\s+)([А-ЯЁ][а-яё]{3,})/g, (m, pre, word) => {
+    return `${pre}<span class="recall-mask" data-answer="${word}">[ ? Нажми, чтобы проверить ]</span>`;
+  });
+  return out;
+}
+
 function renderBentoWorkspace() {
   const slice = state.slices.find((s) => s.id === state.currentSliceId);
   if (!slice) {
@@ -918,7 +935,12 @@ function renderBentoWorkspace() {
         </span>
         ${slice.is_turning_point ? '<span class="turning-badge">Ключевое событие эпохи</span>' : ''}
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;cursor:pointer;background:var(--bg-surface);border:1px solid var(--border-subtle);padding:7px 12px;border-radius:10px;">
+          <input type="checkbox" id="toggle-study-mode" ${state.studyMode ? 'checked' : ''} />
+          <span>Режим заучивания</span>
+        </label>
+        <button type="button" class="btn-ghost" id="btn-open-blitz">🎯 Блиц-тренажёр (60 сек)</button>
         ${
           isOwner
             ? `
@@ -932,6 +954,19 @@ function renderBentoWorkspace() {
       </div>
     </div>
 
+    ${
+      state.studyMode
+        ? `
+      <div class="study-bar">
+        <span style="font-size:13px;font-weight:600;">
+          Режим заучивания активен · Проверено: <strong>${state.revealedCards.size}</strong> из ${cards.length} карточек
+        </span>
+        <button type="button" class="btn-ghost" id="btn-hide-all-recall" style="padding:5px 10px;font-size:12px;">Скрыть всё снова</button>
+      </div>
+    `
+        : ''
+    }
+
     <div class="bento-grid">
       ${cards
         .map((c, idx) => {
@@ -939,6 +974,8 @@ function renderBentoWorkspace() {
           const isHighlighted = state.highlightedTargets.includes(key);
           const sizeClass = idx === 0 ? 'is-hero-card' : idx % 4 === 2 ? 'is-wide-card' : '';
           const turningClass = slice.is_turning_point && idx === 0 ? 'is-turning-point' : '';
+          const isRevealed = state.revealedCards.has(key);
+          const showMasked = state.studyMode && !isRevealed;
           return `
             <article
               class="bento-card ${sizeClass} ${isHighlighted ? 'is-highlighted' : ''} ${turningClass}"
@@ -949,11 +986,15 @@ function renderBentoWorkspace() {
             >
               <div>
                 <div class="bento-top" style="margin-bottom:10px;">
-                  <span class="bento-region">${escapeHtml(c.region)}</span>
+                  <span class="bento-region">${
+                    showMasked
+                      ? `<span class="recall-mask" data-answer="${escapeHtml(c.region)}">[ ? Регион ]</span>`
+                      : escapeHtml(c.region)
+                  }</span>
                   <span class="sphere-badge" data-sphere="${c.sphere.id}">${c.sphere.icon} ${escapeHtml(c.sphere.short)}</span>
                 </div>
                 <h3>${escapeHtml(c.data.title)}</h3>
-                <p style="margin-top:8px;">${escapeHtml(c.data.fact)}</p>
+                <p style="margin-top:8px;">${showMasked ? maskTextForStudy(c.data.fact, slice.year) : escapeHtml(c.data.fact)}</p>
               </div>
               <div>
                 ${
@@ -967,7 +1008,11 @@ function renderBentoWorkspace() {
                     : ''
                 }
                 <div class="bento-footer">
-                  <span>${escapeHtml(slice.exact_date || `${slice.year} г.`)}</span>
+                  <span>${
+                    showMasked
+                      ? `<span class="recall-mask" data-answer="${escapeHtml(slice.exact_date || slice.year + ' г.')}">[ ? Дата ]</span>`
+                      : escapeHtml(slice.exact_date || `${slice.year} г.`)
+                  }</span>
                   <span style="color:var(--accent);font-weight:600;">Читать полный разбор →</span>
                 </div>
               </div>
@@ -1025,8 +1070,29 @@ function renderBentoWorkspace() {
     </section>
   `;
 
+  document.getElementById('toggle-study-mode')?.addEventListener('change', async (e) => {
+    state.studyMode = e.target.checked;
+    state.revealedCards = new Set();
+    await storage.logEvent('study_mode_toggled', { enabled: state.studyMode, year: slice.year });
+    renderBentoWorkspace();
+  });
+
+  document.getElementById('btn-hide-all-recall')?.addEventListener('click', () => {
+    state.revealedCards = new Set();
+    renderBentoWorkspace();
+  });
+
+  document.getElementById('btn-open-blitz')?.addEventListener('click', openBlitzModal);
+
   els.sliceWorkspace.querySelectorAll('.bento-card').forEach((card) => {
-    card.addEventListener('click', () => {
+    card.addEventListener('click', (e) => {
+      if (e.target.classList.contains('recall-mask')) {
+        e.stopPropagation();
+        const key = `${card.dataset.region}:${card.dataset.sphere}`;
+        state.revealedCards.add(key);
+        renderBentoWorkspace();
+        return;
+      }
       const regName = card.dataset.region;
       const spId = card.dataset.sphere;
       const reg = slice.regions_data.find((r) => r.region === regName);
@@ -1116,6 +1182,160 @@ function renderBentoWorkspace() {
       showToast(err.message, true);
     }
   });
+}
+
+let blitzInterval = null;
+
+function openBlitzModal() {
+  if (!els.blitzModal) return;
+  const pool = [...state.slices].sort(() => Math.random() - 0.5).slice(0, 4);
+  const items = pool.map((s, idx) => {
+    const reg = s.regions_data[0];
+    const sp = SPHERES[idx % SPHERES.length];
+    const ev = reg?.spheres?.[sp.id] || { title: s.era_label, fact: s.era_label };
+    return {
+      id: s.id,
+      year: s.year,
+      dateLabel: `${s.year} г.`,
+      title: ev.title,
+      fact: ev.fact.replace(new RegExp(`\\b${s.year}\\b`, 'g'), '____'),
+      echo: s.future_echo?.long_term || '',
+    };
+  });
+
+  const shuffledYears = [...items].sort(() => Math.random() - 0.5);
+  let selectedItemId = null;
+  const assignments = {}; // slotYear -> itemId
+  let secondsLeft = 60;
+  let finished = false;
+
+  clearInterval(blitzInterval);
+  els.blitzTimer.textContent = '60 сек';
+  blitzInterval = setInterval(() => {
+    secondsLeft -= 1;
+    els.blitzTimer.textContent = `${Math.max(0, secondsLeft)} сек`;
+    if (secondsLeft <= 0 && !finished) {
+      finishBlitz();
+    }
+  }, 1000);
+
+  const renderBlitz = () => {
+    els.blitzBody.innerHTML = `
+      <p style="margin:0 0 8px;font-size:13.5px;color:var(--text-secondary);">
+        Сопоставьте 4 события с их годами: перетащите карточку или кликните по карточке → кликните по году.
+      </p>
+      <div class="blitz-grid">
+        <div class="blitz-col">
+          ${items
+            .map(
+              (it) => `
+            <button
+              type="button"
+              class="blitz-card ${selectedItemId === it.id ? 'is-selected' : ''}"
+              draggable="true"
+              data-item-id="${it.id}"
+            >
+              <strong>${escapeHtml(it.title)}</strong>
+              <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">${escapeHtml(it.fact)}</div>
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+        <div class="blitz-col">
+          ${shuffledYears
+            .map((yrObj) => {
+              const assignedId = assignments[yrObj.year];
+              const assignedItem = items.find((i) => i.id === assignedId);
+              let statusClass = '';
+              if (finished) {
+                statusClass = assignedId === yrObj.id ? 'is-correct' : 'is-wrong';
+              }
+              return `
+                <div
+                  class="blitz-slot ${statusClass}"
+                  data-slot-year="${yrObj.year}"
+                >
+                  <strong style="color:var(--accent);">${yrObj.dateLabel}</strong>
+                  <div style="font-size:12.5px;margin-top:4px;">
+                    ${assignedItem ? escapeHtml(assignedItem.title) : '<span style="color:var(--text-secondary);">Нажмите или перетащите событие сюда</span>'}
+                  </div>
+                  ${
+                    finished && assignedId !== yrObj.id
+                      ? `<div style="font-size:11.5px;color:#4a7c59;margin-top:4px;">Верно: ${escapeHtml(yrObj.title)}</div>`
+                      : ''
+                  }
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+      <div id="blitz-footer" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:12px;">
+        <button type="button" class="btn-accent" id="btn-blitz-check">Проверить ответы</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn-ghost" id="btn-blitz-replay">Сыграть ещё раунд</button>
+          <button type="button" class="btn-ghost" id="btn-blitz-cancel">Закрыть</button>
+        </div>
+      </div>
+    `;
+
+    els.blitzBody.querySelectorAll('.blitz-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        if (finished) return;
+        selectedItemId = card.dataset.itemId;
+        renderBlitz();
+      });
+      card.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData('text/plain', card.dataset.itemId);
+      });
+    });
+
+    els.blitzBody.querySelectorAll('.blitz-slot').forEach((slot) => {
+      slot.addEventListener('click', () => {
+        if (finished || !selectedItemId) return;
+        assignments[Number(slot.dataset.slotYear)] = selectedItemId;
+        selectedItemId = null;
+        renderBlitz();
+      });
+      slot.addEventListener('dragover', (e) => e.preventDefault());
+      slot.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (finished) return;
+        const id = e.dataTransfer.getData('text/plain');
+        if (id) {
+          assignments[Number(slot.dataset.slotYear)] = id;
+          renderBlitz();
+        }
+      });
+    });
+
+    document.getElementById('btn-blitz-check')?.addEventListener('click', finishBlitz);
+    document.getElementById('btn-blitz-replay')?.addEventListener('click', openBlitzModal);
+    document.getElementById('btn-blitz-cancel')?.addEventListener('click', closeBlitzModal);
+  };
+
+  const finishBlitz = async () => {
+    if (finished) return;
+    finished = true;
+    clearInterval(blitzInterval);
+    const spent = 60 - secondsLeft;
+    let score = 0;
+    for (const yrObj of shuffledYears) {
+      if (assignments[yrObj.year] === yrObj.id) score += 1;
+    }
+    await storage.logEvent('blitz_completed', { score, total: 4, seconds: spent });
+    renderBlitz();
+    showToast(`${score} из 4 за ${spent} сек — ${score === 4 ? 'Отлично, к зачёту готов!' : 'Хорошая тренировка!'}`);
+  };
+
+  renderBlitz();
+  els.blitzModal.hidden = false;
+}
+
+function closeBlitzModal() {
+  clearInterval(blitzInterval);
+  if (els.blitzModal) els.blitzModal.hidden = true;
 }
 
 function initBeforeAfterSlider() {
@@ -1384,6 +1604,7 @@ async function init() {
   els.btnOpenBuilder.addEventListener('click', () => openBuilderModal());
   els.btnCloseBuilder.addEventListener('click', closeBuilderModal);
   els.btnCancelBuilder.addEventListener('click', closeBuilderModal);
+  els.btnCloseBlitz?.addEventListener('click', closeBlitzModal);
 
   els.btnAutofillBuilder.addEventListener('click', () => {
     if (!els.builderYear.value) els.builderYear.value = 1881;
