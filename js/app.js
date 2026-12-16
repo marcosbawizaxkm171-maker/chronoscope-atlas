@@ -319,19 +319,20 @@ const MONTHS_GENITIVE = {
 };
 
 function parseDateFromQuery(q) {
-  // Форматы: "18.05", "18.05.1990"
-  const dotMatch = q.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{1,4}))?$/);
-  if (dotMatch) {
-    const day = Number(dotMatch[1]);
-    const month = Number(dotMatch[2]);
-    const hasExplicitYear = Boolean(dotMatch[3]);
-    const year = hasExplicitYear ? Number(dotMatch[3]) : new Date().getFullYear();
+  const clean = q.trim().replace(/\s+/g, ' ');
+  // Числовые форматы: "14.12.1825", "14/12/1825", "14-12-1825", "18.05"
+  const numMatch = clean.match(/^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{1,4}))?$/);
+  if (numMatch) {
+    const day = Number(numMatch[1]);
+    const month = Number(numMatch[2]);
+    const hasExplicitYear = Boolean(numMatch[3]);
+    const year = hasExplicitYear ? Number(numMatch[3]) : new Date().getFullYear();
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
       return { day, month, year, hasExplicitYear };
     }
   }
-  // Форматы: "18 мая", "18 мая 1990"
-  const textMatch = q.toLowerCase().match(/^(\d{1,2})\s+([а-яё]+)(?:\s+(\d{1,4}))?/);
+  // Текстовые форматы: "14 декабря 1825", "12 апреля 1961 г.", "18 мая"
+  const textMatch = clean.toLowerCase().match(/^(\d{1,2})\s+([а-яё]+)(?:\s+(\d{1,4}))?(?:\s*г\.?)?$/);
   if (textMatch) {
     const day = Number(textMatch[1]);
     const word = textMatch[2];
@@ -352,8 +353,12 @@ async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
   state.wikiLoading = true;
   state.wikiLive = null;
   state.wikiError = null;
+  state.focusedSphere = 'all';
   state.highlightedTargets = [];
+  state.calYear = targetYear;
+  state.calMonth = month;
   closeDrawer();
+  renderSynchronizer();
   renderBentoWorkspace();
 
   try {
@@ -367,12 +372,14 @@ async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
       state.wikiLive = { ...wikiData, selectedYear: targetYear, hasExplicitYear };
       await storage.logEvent('wiki_api_fetched', { month, day, success: true, lang: wikiData.langUsed });
     }
+    renderSynchronizer();
     renderBentoWorkspace();
   } catch {
     if (reqId !== activeWikiRequestId) return;
     state.wikiLoading = false;
     state.wikiError = 'Внешний архив временно недоступен — показаны ближайшие события из локального фонда.';
     await storage.logEvent('wiki_api_fetched', { month, day, success: false });
+    renderSynchronizer();
     renderBentoWorkspace();
     showToast(state.wikiError, true);
   }
@@ -485,33 +492,78 @@ function renderSynchronizer() {
     typeof cl === 'string' ? { text: cl, targets: [] } : cl
   );
 
-  els.syncSummary.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-      <p class="eyebrow" style="margin:0;">СВОДКА-ДОСЬЕ ДНЯ</p>
-      ${slice.is_turning_point ? '<span class="turning-badge">★ ПЕРЕЛОМНЫЙ РУБЕЖ</span>' : ''}
-    </div>
-    <div class="sync-summary-date">${escapeHtml(slice.exact_date || `${slice.year} г.`)}</div>
-    <h2 class="sync-summary-era">${escapeHtml(slice.era_label)}</h2>
-    <div class="sync-links-preview">
-      ${
-        crossLinks.length
-          ? crossLinks
-              .map(
-                (cl, idx) => `
-              <button type="button" class="sync-link-item" data-link-idx="${idx}">
-                🔗 ${escapeHtml(cl.text)}
-              </button>
-            `
-              )
-              .join('')
-          : '<div style="font-size:13px;color:var(--text-secondary);">Синхронные связи для этой даты можно добавить в конструкторе.</div>'
-      }
-    </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;">
-      <button type="button" class="btn-accent" id="btn-export-pdf">📄 Скачать полную историю дня (PDF)</button>
-      <button type="button" class="btn-ghost" id="btn-sync-clone">Создать свой срез</button>
-    </div>
-  `;
+  if (state.wikiLoading) {
+    els.syncSummary.innerHTML = `
+      <p class="eyebrow">СВОДКА-ДОСЬЕ ДНЯ</p>
+      <div class="sync-summary-date">${state.calYear} г.</div>
+      <h2 class="sync-summary-era">⏳ Загружаем события из архива Википедии...</h2>
+    `;
+  } else if (state.wikiLive) {
+    const wl = state.wikiLive;
+    const dateTitle = `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.hasExplicitYear ? wl.selectedYear + ' г.' : ''}`;
+    const topEv = wl.events[0];
+    els.syncSummary.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <p class="eyebrow" style="margin:0;">СВОДКА-ДОСЬЕ ДНЯ (WIKIPEDIA LIVE)</p>
+        <span class="turning-badge">Найдено событий: ${wl.events.length}</span>
+      </div>
+      <div class="sync-summary-date">${escapeHtml(dateTitle)}</div>
+      <h2 class="sync-summary-era">${escapeHtml(topEv ? topEv.title : 'Архивный срез дня')}</h2>
+      <p style="font-size:13.5px;color:var(--text-secondary);margin:0 0 14px;">
+        ${escapeHtml(topEv ? topEv.extract : 'События загружены из открытых энциклопедий.')}
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn-accent" id="btn-export-wiki-pdf">📄 Скачать историю дня (PDF)</button>
+      </div>
+    `;
+    document.getElementById('btn-export-wiki-pdf')?.addEventListener('click', () => {
+      exportDayToPdf({
+        id: 'wiki-live',
+        exact_date: dateTitle,
+        year: wl.selectedYear,
+        era_label: topEv ? topEv.title : dateTitle,
+        is_turning_point: false,
+        cross_links: [],
+        birthdays_and_figures: wl.births,
+        regions_data: [
+          {
+            region: 'Мировая хроника (Wikipedia)',
+            spheres: {
+              politics: { title: topEv?.title || dateTitle, fact: topEv?.extract || '' },
+            },
+          },
+        ],
+      });
+    });
+  } else {
+    els.syncSummary.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <p class="eyebrow" style="margin:0;">СВОДКА-ДОСЬЕ ДНЯ</p>
+        ${slice.is_turning_point ? '<span class="turning-badge">★ ПЕРЕЛОМНЫЙ РУБЕЖ</span>' : ''}
+      </div>
+      <div class="sync-summary-date">${escapeHtml(slice.exact_date || `${slice.year} г.`)}</div>
+      <h2 class="sync-summary-era">${escapeHtml(slice.era_label)}</h2>
+      <div class="sync-links-preview">
+        ${
+          crossLinks.length
+            ? crossLinks
+                .map(
+                  (cl, idx) => `
+                <button type="button" class="sync-link-item" data-link-idx="${idx}">
+                  🔗 ${escapeHtml(cl.text)}
+                </button>
+              `
+                )
+                .join('')
+            : '<div style="font-size:13px;color:var(--text-secondary);">Синхронные связи для этой даты можно добавить в конструкторе.</div>'
+        }
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn-accent" id="btn-export-pdf">📄 Скачать полную историю дня (PDF)</button>
+        <button type="button" class="btn-ghost" id="btn-sync-clone">Создать свой срез</button>
+      </div>
+    `;
+  }
 
   els.syncControls.querySelectorAll('.sync-tab[data-navmode]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -874,7 +926,7 @@ function renderBentoWorkspace() {
               .join('')}
           </div>
         `
-            : ''
+            : '<p style="font-size:13px;color:var(--text-secondary);margin:0;">Нет записей о днях рождения за эту дату.</p>'
         }
       </section>
     `;
