@@ -6,7 +6,7 @@ import {
   setOfflineSimulated,
 } from './storage.js';
 import { getDeepDossier } from './dossier.js';
-import { fetchOnThisDay, searchWikipediaExactDate } from './wikiApi.js';
+import { fetchOnThisDay } from './wikiApi.js';
 import { renderAnalyticsView } from './analytics.js';
 
 const ALL_REGIONS = ['Россия', 'Западная Европа', 'Азия и Америка'];
@@ -319,20 +319,19 @@ const MONTHS_GENITIVE = {
 };
 
 function parseDateFromQuery(q) {
-  const clean = q.trim().replace(/\s+/g, ' ');
-  // Числовые форматы: "14.12.1825", "14/12/1825", "14-12-1825", "18.05"
-  const numMatch = clean.match(/^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{1,4}))?$/);
-  if (numMatch) {
-    const day = Number(numMatch[1]);
-    const month = Number(numMatch[2]);
-    const hasExplicitYear = Boolean(numMatch[3]);
-    const year = hasExplicitYear ? Number(numMatch[3]) : new Date().getFullYear();
+  // Форматы: "18.05", "18.05.1990"
+  const dotMatch = q.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{1,4}))?$/);
+  if (dotMatch) {
+    const day = Number(dotMatch[1]);
+    const month = Number(dotMatch[2]);
+    const hasExplicitYear = Boolean(dotMatch[3]);
+    const year = hasExplicitYear ? Number(dotMatch[3]) : new Date().getFullYear();
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
       return { day, month, year, hasExplicitYear };
     }
   }
-  // Текстовые форматы: "14 декабря 1825", "12 апреля 1961 г.", "18 мая"
-  const textMatch = clean.toLowerCase().match(/^(\d{1,2})\s+([а-яё]+)(?:\s+(\d{1,4}))?(?:\s*г\.?)?$/);
+  // Форматы: "18 мая", "18 мая 1990"
+  const textMatch = q.toLowerCase().match(/^(\d{1,2})\s+([а-яё]+)(?:\s+(\d{1,4}))?/);
   if (textMatch) {
     const day = Number(textMatch[1]);
     const word = textMatch[2];
@@ -348,23 +347,12 @@ function parseDateFromQuery(q) {
 
 let activeWikiRequestId = 0;
 
-function classifyEventSphere(ev) {
-  const txt = `${ev.title || ''} ${ev.extract || ''}`.toLowerCase();
-  if (/(учен|наук|открыт|космос|физик|хим|матем|техн|поезд|самолет|электр|изобрет|медицин|телескоп)/.test(txt)) return 'science';
-  if (/(искусств|театр|кино|поэт|писател|роман|худож|музык|архитект|книг|выставк|премьер|собор)/.test(txt)) return 'art';
-  if (/(быт|мод|ед|город|улиц|трамва|жизн|традиц|праздник|жител|населен)/.test(txt)) return 'daily_life';
-  return 'politics';
-}
-
 async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
   const reqId = ++activeWikiRequestId;
   state.wikiLoading = true;
   state.wikiLive = null;
   state.wikiError = null;
-  state.focusedSphere = 'all';
   state.highlightedTargets = [];
-  state.calYear = targetYear;
-  state.calMonth = month;
   closeDrawer();
   renderSynchronizer();
   renderBentoWorkspace();
@@ -372,37 +360,20 @@ async function loadWikiForDate(month, day, targetYear, hasExplicitYear = true) {
   try {
     const wikiData = await fetchOnThisDay(month, day);
     if (reqId !== activeWikiRequestId) return;
-
-    let exactEvents = hasExplicitYear ? wikiData.events.filter((e) => e.year === targetYear) : wikiData.events;
-    if (hasExplicitYear && exactEvents.length < 2) {
-      const searchHits = await searchWikipediaExactDate(day, month, targetYear);
-      if (reqId !== activeWikiRequestId) return;
-      const seen = new Set(exactEvents.map((e) => e.title));
-      for (const hit of searchHits) {
-        if (!seen.has(hit.title)) exactEvents.push(hit);
-      }
-    }
-
-    const bySphere = { politics: [], science: [], art: [], daily_life: [] };
-    exactEvents.forEach((ev) => {
-      bySphere[classifyEventSphere(ev)].push(ev);
-    });
-
     state.wikiLoading = false;
-    state.wikiLive = {
-      ...wikiData,
-      exactEvents,
-      bySphere,
-      selectedYear: targetYear,
-      hasExplicitYear,
-    };
-    await storage.logEvent('wiki_api_fetched', { month, day, year: targetYear, success: true, exactCount: exactEvents.length });
+    if (!wikiData.events.length && !wikiData.births.length) {
+      state.wikiError = 'По этой дате в архиве Википедии событий не найдено — вы можете создать свой срез.';
+      await storage.logEvent('wiki_api_fetched', { month, day, success: false });
+    } else {
+      state.wikiLive = { ...wikiData, selectedYear: targetYear, hasExplicitYear };
+      await storage.logEvent('wiki_api_fetched', { month, day, success: true, lang: wikiData.langUsed });
+    }
     renderSynchronizer();
     renderBentoWorkspace();
   } catch {
     if (reqId !== activeWikiRequestId) return;
     state.wikiLoading = false;
-    state.wikiError = 'Внешний архив временно недоступен — проверьте соединение или создайте срез вручную.';
+    state.wikiError = 'Внешний архив временно недоступен — показаны ближайшие события из локального фонда.';
     await storage.logEvent('wiki_api_fetched', { month, day, success: false });
     renderSynchronizer();
     renderBentoWorkspace();
@@ -517,48 +488,41 @@ function renderSynchronizer() {
     typeof cl === 'string' ? { text: cl, targets: [] } : cl
   );
 
-  if (state.wikiLoading) {
+  if (state.wikiLive) {
+    const wl = state.wikiLive;
+    const dateTitle = `${wl.day} ${MONTHS_RU[wl.month - 1].toLowerCase()}${wl.hasExplicitYear ? ` ${wl.selectedYear} г.` : ''}`;
+    const exactCount = wl.hasExplicitYear ? wl.events.filter((e) => e.year === wl.selectedYear).length : 0;
+    const topHeadlines = wl.events.slice(0, 3);
+
     els.syncSummary.innerHTML = `
       <p class="eyebrow">СВОДКА-ДОСЬЕ ДНЯ</p>
-      <div class="sync-summary-date">${state.calYear} г.</div>
-      <h2 class="sync-summary-era">⏳ Загружаем события из архива Википедии...</h2>
-    `;
-  } else if (state.wikiLive) {
-    const wl = state.wikiLive;
-    const dateTitle = `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.hasExplicitYear ? wl.selectedYear + ' г.' : ''}`;
-    const topEv = wl.events[0];
-    els.syncSummary.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-        <p class="eyebrow" style="margin:0;">СВОДКА-ДОСЬЕ ДНЯ (WIKIPEDIA LIVE)</p>
-        <span class="turning-badge">Найдено событий: ${wl.events.length}</span>
-      </div>
       <div class="sync-summary-date">${escapeHtml(dateTitle)}</div>
-      <h2 class="sync-summary-era">${escapeHtml(topEv ? topEv.title : 'Архивный срез дня')}</h2>
-      <p style="font-size:13.5px;color:var(--text-secondary);margin:0 0 14px;">
-        ${escapeHtml(topEv ? topEv.extract : 'События загружены из открытых энциклопедий.')}
-      </p>
+      <div style="background:var(--bg-base);border-left:3px solid var(--cat-politics);padding:12px 14px;border-radius:8px;margin-bottom:14px;font-size:13px;">
+        <strong style="display:block;margin-bottom:4px;color:var(--text-primary);">
+          Сводка сформирована автоматически по материалам открытых архивов Википедии
+        </strong>
+        <span style="color:var(--text-secondary);font-style:italic;">
+          Эта дата пока не входит в авторский редакционный фонд «Хроноскопа», поэтому хроника событий и список современников собраны в реальном времени из энциклопедических источников. Вы можете изучить карточки ниже, сохранить этот день в свой атлас или выгрузить его в PDF.
+        </span>
+      </div>
+      <div style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">
+        Найдено событий за эту дату: <strong>${wl.events.length}</strong>${
+          wl.hasExplicitYear ? ` (совпадений с ${wl.selectedYear} г.: <strong>${exactCount}</strong>)` : ''
+        }
+      </div>
+      ${
+        topHeadlines.length
+          ? `<ul style="margin:0 0 14px;padding-left:18px;font-size:13px;color:var(--text-primary);">
+              ${topHeadlines.map((ev) => `<li style="margin-bottom:4px;"><strong>${ev.year} г.</strong> — ${escapeHtml(ev.title)}</li>`).join('')}
+            </ul>`
+          : ''
+      }
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button type="button" class="btn-accent" id="btn-export-wiki-pdf">📄 Скачать историю дня (PDF)</button>
+        <button type="button" class="btn-accent" id="btn-sync-save-wiki">Сохранить в мой атлас</button>
       </div>
     `;
-    document.getElementById('btn-export-wiki-pdf')?.addEventListener('click', () => {
-      exportDayToPdf({
-        id: 'wiki-live',
-        exact_date: dateTitle,
-        year: wl.selectedYear,
-        era_label: topEv ? topEv.title : dateTitle,
-        is_turning_point: false,
-        cross_links: [],
-        birthdays_and_figures: wl.births,
-        regions_data: [
-          {
-            region: 'Мировая хроника (Wikipedia)',
-            spheres: {
-              politics: { title: topEv?.title || dateTitle, fact: topEv?.extract || '' },
-            },
-          },
-        ],
-      });
+    document.getElementById('btn-sync-save-wiki')?.addEventListener('click', () => {
+      document.getElementById('btn-save-wiki-slice')?.click();
     });
   } else {
     els.syncSummary.innerHTML = `
@@ -698,22 +662,32 @@ function renderSynchronizer() {
   document.getElementById('btn-sync-clone')?.addEventListener('click', () => openBuilderModal(null, slice));
 }
 
-function openPersonDrawer(slice, person) {
-  els.drawerMeta.textContent = `Личность эпохи · ${slice.exact_date || slice.year + ' г.'}`;
+function openPersonDrawer(dateLabel, person) {
+  els.drawerMeta.textContent = `Личность эпохи · ${dateLabel}`;
   els.drawerTitle.textContent = person.name;
   els.drawerBody.innerHTML = `
+    ${
+      person.thumbnail
+        ? `<img src="${escapeHtml(person.thumbnail)}" alt="${escapeHtml(person.name)}" style="width:100%;max-height:220px;object-fit:cover;border-radius:10px;" />`
+        : ''
+    }
     <div class="dossier-block">
-      <h4>Дата рождения и возраст на момент среза</h4>
+      <h4>Дата рождения и статус на выбранную дату</h4>
       <p>${escapeHtml(person.birth)} · <strong>${escapeHtml(person.age)}</strong> (${escapeHtml(person.role)})</p>
     </div>
     <div class="dossier-block">
-      <h4>Чем занимался в этот день / год</h4>
+      <h4>Связь с датой / деятельность</h4>
       <p>${escapeHtml(person.activity)}</p>
     </div>
     <div class="dossier-block">
       <h4>Биографическая справка</h4>
       <p>${escapeHtml(person.bio)}</p>
     </div>
+    ${
+      person.url
+        ? `<a href="${escapeHtml(person.url)}" target="_blank" rel="noopener" class="btn-ghost" style="text-align:center;text-decoration:none;">Открыть полную статью в Википедии →</a>`
+        : ''
+    }
   `;
   els.inspectorBackdrop.hidden = false;
   els.inspectorDrawer.classList.add('is-open');
@@ -870,168 +844,98 @@ function renderBentoWorkspace() {
     </article>
   `;
 
+  let wikiHtml = '';
   if (state.wikiLoading) {
-    els.sliceWorkspace.innerHTML = `<div class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">⏳ Загружаем события за ${state.calYear} г. из архивов Википедии...</div>`;
-    return;
-  }
-  if (state.wikiLive) {
+    wikiHtml = `<div class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">⏳ Загружаем события дня из архивов Википедии...</div>`;
+  } else if (state.wikiLive) {
     const wl = state.wikiLive;
-    const dateTitle = `${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.hasExplicitYear ? wl.selectedYear + ' г.' : ''}`;
-    const otherEvents = wl.events.filter((e) => e.year !== wl.selectedYear);
+    const targetYear = wl.selectedYear;
+    const exactEvents = wl.hasExplicitYear ? wl.events.filter((e) => e.year === targetYear) : [];
+    const otherEvents = wl.hasExplicitYear
+      ? [...wl.events.filter((e) => e.year !== targetYear)].sort((a, b) => Math.abs(a.year - targetYear) - Math.abs(b.year - targetYear))
+      : wl.events;
+    const ddStr = String(wl.day).padStart(2, '0');
+    const mmStr = String(wl.month).padStart(2, '0');
 
-    els.sliceWorkspace.innerHTML = `
-      <div class="bento-header">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span class="turning-badge">WIKIPEDIA LIVE (${wl.langUsed.toUpperCase()})</span>
-          <span style="font-size:13px;color:var(--text-secondary);">Точная дата: <strong>${escapeHtml(dateTitle)}</strong> · Найдено точных событий: ${wl.exactEvents.length}</span>
+    wikiHtml = `
+      <section class="people-section" style="border-left:4px solid var(--cat-politics);margin-bottom:24px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <div>
+            <p class="eyebrow" style="color:var(--cat-politics);margin-bottom:4px;">WIKIPEDIA LIVE (${wl.langUsed.toUpperCase()})</p>
+            <h3 style="margin:0;font-family:var(--font-display);font-size:18px;">
+              Архивный срез дня: ${wl.day} ${MONTHS_RU[wl.month - 1]} ${wl.hasExplicitYear ? targetYear + ' г.' : ''}
+            </h3>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-accent" id="btn-save-wiki-slice">Сохранить в мой атлас и обогатить</button>
+            <button type="button" class="btn-ghost" id="btn-wiki-create-manual">+ Создать свой срез</button>
+          </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn-accent" id="btn-save-wiki-slice">Сохранить в мой атлас</button>
-          <button type="button" class="btn-ghost" id="btn-wiki-create-manual">+ Дополнить срез вручную</button>
-        </div>
-      </div>
 
-      <div class="bento-grid">
-        ${SPHERES.map((sp) => {
-          const list = wl.bySphere[sp.id] || [];
-          if (!list.length) {
-            return `
-              <article class="bento-card" style="cursor:default;opacity:0.88;">
-                <div>
-                  <div class="bento-top" style="margin-bottom:10px;">
-                    <span class="bento-region">Сфера</span>
-                    <span class="sphere-badge" data-sphere="${sp.id}">${sp.icon} ${escapeHtml(sp.short)}</span>
-                  </div>
-                  <p style="font-size:13.5px;color:var(--text-secondary);">
-                    В этот день (${escapeHtml(dateTitle)}) значимых исторических событий в этой сфере не зафиксировано.
-                  </p>
-                </div>
-                <div class="bento-footer">
-                  <button type="button" class="btn-ghost btn-wiki-fill-sphere" style="font-size:12px;padding:4px 10px;">+ Дополнить срез вручную</button>
-                </div>
-              </article>
-            `;
+        ${
+          wl.hasExplicitYear && exactEvents.length > 0
+            ? `
+          <div class="turning-badge" style="margin-bottom:10px;">★ Точное совпадение: ${targetYear} год</div>
+          <div class="bento-grid" style="margin-bottom:16px;">
+            ${exactEvents.map((ev) => renderWikiCard(ev, true)).join('')}
+          </div>
+          ${
+            otherEvents.length
+              ? `
+            <details style="margin-bottom:16px;">
+              <summary style="cursor:pointer;font-weight:600;color:var(--text-secondary);margin-bottom:10px;">
+                Другие события этой даты (${ddStr}.${mmStr}) в мировой истории (${otherEvents.length})
+              </summary>
+              <div class="bento-grid">${otherEvents.map((ev) => renderWikiCard(ev, false)).join('')}</div>
+            </details>
+          `
+              : ''
           }
-          const ev = list[0];
-          return `
-            <article class="bento-card is-turning-point" style="cursor:default;">
-              <div>
-                <div class="bento-top" style="margin-bottom:10px;">
-                  <span class="bento-region">${ev.year} г.</span>
-                  <span class="sphere-badge" data-sphere="${sp.id}">${sp.icon} ${escapeHtml(sp.short)}</span>
-                </div>
-                <h3>${escapeHtml(ev.title)}</h3>
-                <p style="margin-top:8px;">${escapeHtml(ev.extract)}</p>
-              </div>
-              <div class="bento-footer">
-                ${ev.url ? `<a href="${escapeHtml(ev.url)}" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;text-decoration:none;">Первоисточник в Википедии →</a>` : '<span>Архив</span>'}
-              </div>
-            </article>
-          `;
-        }).join('')}
-      </div>
+        `
+            : `
+          ${
+            wl.hasExplicitYear
+              ? `<p style="margin:0 0 12px;font-size:13px;color:var(--text-secondary);background:var(--bg-base);padding:8px 12px;border-radius:8px;">Прямых записей за ${targetYear} г. в открытом архиве этого дня не найдено — показаны ближайшие по времени события этой даты.</p>`
+              : ''
+          }
+          <div class="bento-grid" style="margin-bottom:16px;">
+            ${otherEvents.map((ev) => renderWikiCard(ev, false)).join('')}
+          </div>
+        `
+        }
 
-      <section class="people-section" aria-label="Люди этой даты">
-        <p class="eyebrow">ЛЮДИ ЭТОЙ ДАТЫ (${wl.day} ${MONTHS_RU[wl.month - 1].toUpperCase()})</p>
         ${
           wl.births.length
             ? `
+          <p class="eyebrow" style="margin-bottom:8px;">ЛЮДИ ЭТОЙ ДАТЫ: КТО РОДИЛСЯ В ЭТОТ ДЕНЬ</p>
           <div class="people-grid">
             ${wl.births
               .map(
-                (b) => `
-              <div class="person-card" style="cursor:default;">
+                (b, idx) => `
+              <button type="button" class="person-card" data-wiki-person-idx="${idx}">
                 <div class="person-avatar">${escapeHtml(b.name.slice(0, 1))}</div>
                 <div>
-                  <strong style="display:block;font-size:14px;">${escapeHtml(b.name)}</strong>
-                  <span style="display:block;font-size:12px;color:var(--accent);font-weight:600;">${escapeHtml(b.birth)}</span>
-                  <span style="display:block;font-size:12px;color:var(--text-secondary);">${escapeHtml(b.activity)}</span>
+                  <strong style="display:block;font-size:14px;color:var(--text-primary);">${escapeHtml(b.name)} (${escapeHtml(b.birth)})</strong>
+                  <span style="display:block;font-size:12px;color:var(--accent);font-weight:600;margin-bottom:3px;">Родился в этот день</span>
+                  <span style="display:block;font-size:12.5px;color:var(--text-secondary);margin-bottom:4px;">${escapeHtml(b.activity)}</span>
+                  <span style="font-size:11.5px;color:var(--cat-politics);font-weight:600;">Открыть справку →</span>
                 </div>
-              </div>
+              </button>
             `
               )
               .join('')}
           </div>
         `
-            : '<p style="font-size:13px;color:var(--text-secondary);margin:0;">Записей о днях рождения за эту дату не найдено.</p>'
+            : ''
         }
       </section>
-
-      ${
-        otherEvents.length
-          ? `
-        <details class="people-section" style="margin-bottom:24px;">
-          <summary style="cursor:pointer;font-weight:700;color:var(--text-secondary);">
-            В этот же день (${String(wl.day).padStart(2, '0')}.${String(wl.month).padStart(2, '0')}) в другие годы (${otherEvents.length})
-          </summary>
-          <div class="bento-grid" style="margin-top:14px;">
-            ${otherEvents
-              .map(
-                (ev) => `
-              <article class="bento-card" style="cursor:default;">
-                <div>
-                  <div class="bento-top" style="margin-bottom:8px;">
-                    <span class="bento-region">${ev.year} г.</span>
-                    <span class="sphere-badge" data-sphere="politics">Wikipedia</span>
-                  </div>
-                  <h3>${escapeHtml(ev.title)}</h3>
-                  <p style="margin-top:6px;">${escapeHtml(ev.extract)}</p>
-                </div>
-              </article>
-            `
-              )
-              .join('')}
-          </div>
-        </details>
-      `
-          : ''
-      }
     `;
-
-    els.sliceWorkspace.querySelectorAll('.btn-wiki-fill-sphere, #btn-wiki-create-manual').forEach((b) => {
-      b.addEventListener('click', () => openBuilderModal(null, null, wl.selectedYear, dateTitle));
-    });
-    document.getElementById('btn-save-wiki-slice')?.addEventListener('click', async () => {
-      const regions = ALL_REGIONS.map((regName) => {
-        const spheres = {};
-        SPHERES.forEach((sp) => {
-          const ev = (wl.bySphere[sp.id] || [])[0];
-          spheres[sp.id] = {
-            title: ev ? ev.title : 'Нет зафиксированных событий',
-            fact: ev ? ev.extract : `В этот день (${dateTitle}) значимых событий в этой сфере не зафиксировано.`,
-            detail: ev ? `${ev.year} г.` : '',
-            source: ev?.url || 'Wikipedia API',
-          };
-        });
-        return { region: regName, spheres };
-      });
-      const saved = await storage.createSlice({
-        exact_date: dateTitle,
-        year: wl.selectedYear,
-        month: wl.month,
-        day: wl.day,
-        is_turning_point: false,
-        era_label: `Архивный день: ${dateTitle}`,
-        query_context: `${dateTitle} Wikipedia`,
-        regions_data: regions,
-        cross_links: [],
-        birthdays_and_figures: wl.births,
-        record_origin: 'api_imported',
-      });
-      await storage.logEvent('wiki_slice_saved', { month: wl.month, day: wl.day, slice_id: saved.id });
-      state.wikiLive = null;
-      await loadAllData();
-      await selectSlice(saved.id);
-      showToast('Архивный день сохранён в ваш атлас');
-    });
-    return;
-  }
-  if (state.wikiError) {
-    els.sliceWorkspace.innerHTML = `<div class="people-section" style="border-left:4px solid var(--danger);margin-bottom:20px;">${escapeHtml(state.wikiError)}</div>`;
-    return;
+  } else if (state.wikiError) {
+    wikiHtml = `<div class="people-section" style="border-left:4px solid var(--danger);margin-bottom:20px;">${escapeHtml(state.wikiError)}</div>`;
   }
 
   els.sliceWorkspace.innerHTML = `
+    ${wikiHtml}
     <div class="bento-header">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <span style="font-size:12px;color:var(--text-secondary);">
@@ -1116,9 +1020,10 @@ function renderBentoWorkspace() {
             <button type="button" class="person-card" data-person-idx="${idx}">
               <div class="person-avatar">${escapeHtml(f.name.slice(0, 1))}</div>
               <div>
-                <strong style="display:block;font-size:14.5px;color:var(--text-primary);">${escapeHtml(f.name)}</strong>
-                <span style="display:block;font-size:12px;color:var(--accent);font-weight:600;margin-bottom:4px;">${escapeHtml(f.age)} · ${escapeHtml(f.birth)}</span>
-                <span style="display:block;font-size:12.5px;color:var(--text-secondary);">${escapeHtml(f.activity)}</span>
+                <strong style="display:block;font-size:14.5px;color:var(--text-primary);">${escapeHtml(f.name)} (${escapeHtml(f.birth)})</strong>
+                <span style="display:block;font-size:12px;color:var(--accent);font-weight:600;margin-bottom:4px;">Современник эпохи · ${escapeHtml(f.age)}</span>
+                <span style="display:block;font-size:12.5px;color:var(--text-secondary);margin-bottom:4px;">${escapeHtml(f.activity)}</span>
+                <span style="font-size:11.5px;color:var(--cat-politics);font-weight:600;">Открыть справку →</span>
               </div>
             </button>
           `
@@ -1164,10 +1069,17 @@ function renderBentoWorkspace() {
     });
   });
 
-  els.sliceWorkspace.querySelectorAll('.person-card').forEach((btn) => {
+  els.sliceWorkspace.querySelectorAll('.person-card[data-person-idx]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const p = figures[Number(btn.dataset.personIdx)];
-      if (p) openPersonDrawer(slice, p);
+      if (p) openPersonDrawer(slice.exact_date || `${slice.year} г.`, p);
+    });
+  });
+
+  els.sliceWorkspace.querySelectorAll('.person-card[data-wiki-person-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = state.wikiLive?.births?.[Number(btn.dataset.wikiPersonIdx)];
+      if (p) openPersonDrawer(`${state.wikiLive.day} ${MONTHS_RU[state.wikiLive.month - 1]}`, p);
     });
   });
 
