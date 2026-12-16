@@ -1,22 +1,6 @@
 // Клиент Wikimedia REST API (On This Day) с кэшированием и fallback ru -> en
 
-const CACHE_KEY = 'wiki_cache_v3_';
-
-function isYearOrCenturyPage(page) {
-  const t = (page?.normalizedtitle || page?.title || '').trim();
-  const ext = (page?.extract || '').toLowerCase();
-  if (!t) return true;
-  if (/^\d{1,4}\s*год/i.test(t) || /век$/i.test(t) || /^\d+$/.test(t)) return true;
-  if (ext.includes('по григорианскому календарю') || ext.includes('невисокосный год') || ext.includes('високосный год')) {
-    return true;
-  }
-  return false;
-}
-
-function pickMeaningfulPage(pages) {
-  if (!Array.isArray(pages) || !pages.length) return {};
-  return pages.find((p) => !isYearOrCenturyPage(p)) || {};
-}
+const CACHE_KEY = 'chronoscope_wiki_cache_v1';
 
 function readCache() {
   try {
@@ -36,14 +20,21 @@ function writeCache(cache) {
 
 async function fetchLang(lang, mm, dd) {
   const url = `https://api.wikimedia.org/feed/v1/wikipedia/${lang}/onthisday/all/${mm}/${dd}`;
-  const res = await fetch(url, {
-    headers: {
-      Accept: 'application/json',
-      'Api-User-Agent': 'ChronoscopeHistoryAtlas/1.0 (https://github.com/chronoscope)',
-    },
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.json();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'Api-User-Agent': 'ChronoscopeHistoryAtlas/1.0 (https://github.com/chronoscope)',
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function fetchOnThisDay(month, day) {
@@ -53,6 +44,9 @@ export async function fetchOnThisDay(month, day) {
   const cache = readCache();
   if (cache[key]) {
     return { ...cache[key], fromCache: true };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('offline_or_network_error');
   }
 
   let data = await fetchLang('ru', mm, dd);
@@ -68,36 +62,28 @@ export async function fetchOnThisDay(month, day) {
     }
   }
 
-  const rawEvents = [...(data.selected || []), ...(data.events || [])];
+  const rawEvents = [...(data.selected || []), ...(data.events || [])].slice(0, 6);
   const events = rawEvents.map((ev) => {
-    const page = pickMeaningfulPage(ev.pages);
-    const cleanText = (ev.text || '').replace(/\s+/g, ' ').trim();
-    const title = cleanText.length > 90 ? (page.normalizedtitle || page.title || cleanText.slice(0, 85) + '…') : cleanText;
-    const extract = page.extract || cleanText;
+    const page = ev.pages?.[0] || {};
     return {
       year: ev.year,
-      text: cleanText,
-      title,
-      extract,
+      text: ev.text,
+      title: page.normalizedtitle || page.title || ev.text.slice(0, 60),
+      extract: page.extract || ev.text,
       thumbnail: page.thumbnail?.source || '',
       url: page.content_urls?.desktop?.page || '',
     };
   });
 
-  const births = (data.births || []).slice(0, 8).map((b) => {
-    const page = pickMeaningfulPage(b.pages);
-    const firstSentence = (page.extract || b.text || '').split(/(?<=[.!?])\s+/)[0] || '';
-    const name = page.normalizedtitle || page.title || b.text.split(',')[0] || 'Историческая личность';
+  const births = (data.births || []).slice(0, 4).map((b) => {
+    const page = b.pages?.[0] || {};
     return {
-      year: b.year,
-      name,
+      name: page.normalizedtitle || b.text.split(',')[0] || 'Историческая личность',
       birth: `${b.year} г.`,
-      age: 'Родился в этот день',
-      role: page.description || firstSentence.slice(0, 100) || b.text,
+      age: `Род. в этот день (${b.year})`,
+      role: 'Персона дня (Wikipedia)',
       activity: b.text,
       bio: page.extract || b.text,
-      thumbnail: page.thumbnail?.source || '',
-      url: page.content_urls?.desktop?.page || '',
     };
   });
 
