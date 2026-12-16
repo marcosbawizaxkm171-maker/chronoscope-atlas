@@ -911,8 +911,10 @@ function renderBentoWorkspace() {
     wikiHtml = `<div class="people-section" style="border-left:4px solid var(--danger);margin-bottom:20px;">${escapeHtml(state.wikiError)}</div>`;
   }
 
-  els.sliceWorkspace.innerHTML = `
-    ${wikiHtml}
+  els.sliceWorkspace.innerHTML =
+    state.wikiLoading || state.wikiLive || state.wikiError
+      ? wikiHtml
+      : `
     <div class="bento-header">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <span style="font-size:12px;color:var(--text-secondary);">

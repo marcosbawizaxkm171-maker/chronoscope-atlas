@@ -64,7 +64,7 @@ function ensureLocalSeeds() {
   }
   try {
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) {
+    if (!Array.isArray(parsed) || parsed.length === 0 || !parsed[0]?.exact_date || !Array.isArray(parsed[0]?.regions_data)) {
       localStorage.setItem(CONFIG.STORAGE_KEYS.SLICES, JSON.stringify(EDITORIAL_SEEDS));
       return EDITORIAL_SEEDS;
     }
