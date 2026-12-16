@@ -67,13 +67,13 @@ export async function fetchOnThisDay(month, day) {
 
   const births = (data.births || []).slice(0, 4).map((b) => {
     const page = b.pages?.[0] || {};
-    const firstSentence = (page.extract || b.text || '').split('. ')[0];
+    const firstSentence = (page.extract || b.text || '').split(/(?<=[.!?])\s+/)[0] || '';
     return {
       name: page.normalizedtitle || b.text.split(',')[0] || 'Историческая личность',
       birth: `${b.year} г.`,
-      age: `Родился в этот день (${b.year})`,
-      role: 'Персона дня',
-      activity: page.description || firstSentence || b.text,
+      age: 'Родился в этот день',
+      role: page.description || firstSentence.slice(0, 90) || 'Персона дня',
+      activity: b.text,
       bio: page.extract || b.text,
       thumbnail: page.thumbnail?.source || '',
       url: page.content_urls?.desktop?.page || '',
