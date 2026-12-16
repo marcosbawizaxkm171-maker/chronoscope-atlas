@@ -804,15 +804,15 @@ function renderBentoWorkspace() {
   const figures = slice.birthdays_and_figures || [];
   const echo = slice.future_echo;
 
-  const renderWikiCard = (ev, isExact) => `
+  const renderWikiCard = (ev, isExact, datePrefix) => `
     <article class="bento-card ${isExact ? 'is-turning-point' : ''}">
       <div>
         <div class="bento-top" style="margin-bottom:8px;">
-          <span class="bento-region">${ev.year} г.</span>
-          <span class="sphere-badge" data-sphere="politics">${isExact ? '★ Точное совпадение' : 'Wikipedia'}</span>
+          <span class="bento-region">${datePrefix} ${ev.year} г.</span>
+          <span class="sphere-badge" data-sphere="politics">${isExact ? `★ Произошло именно в этот день и год (${datePrefix} ${ev.year} г.)` : 'Историческая параллель'}</span>
         </div>
         ${ev.thumbnail ? `<img src="${escapeHtml(ev.thumbnail)}" alt="" style="width:100%;height:110px;object-fit:cover;border-radius:8px;margin-bottom:8px;" />` : ''}
-        <h3>${escapeHtml(ev.title)}</h3>
+        <h3>${escapeHtml(datePrefix)} ${ev.year} г. — ${escapeHtml(ev.title)}</h3>
         <p style="margin-top:6px;">${escapeHtml(ev.extract)}</p>
       </div>
       <div class="bento-footer">
@@ -827,10 +827,14 @@ function renderBentoWorkspace() {
   } else if (state.wikiLive) {
     const wl = state.wikiLive;
     const targetYear = wl.selectedYear;
+    const datePrefix = `${wl.day} ${MONTHS_RU[wl.month - 1].toLowerCase()}`;
     const exactEvents = wl.hasExplicitYear ? wl.events.filter((e) => e.year === targetYear) : [];
-    const otherEvents = wl.hasExplicitYear
+    const otherEvents = (wl.hasExplicitYear
       ? [...wl.events.filter((e) => e.year !== targetYear)].sort((a, b) => Math.abs(a.year - targetYear) - Math.abs(b.year - targetYear))
-      : wl.events;
+      : wl.events).slice(0, 6);
+    const sortedBirths = (wl.hasExplicitYear
+      ? [...wl.births].sort((a, b) => (a.year === targetYear ? -1 : b.year === targetYear ? 1 : 0))
+      : wl.births).slice(0, 4);
     const ddStr = String(wl.day).padStart(2, '0');
     const mmStr = String(wl.month).padStart(2, '0');
 
@@ -854,7 +858,7 @@ function renderBentoWorkspace() {
             ? `
           <div class="turning-badge" style="margin-bottom:10px;">★ Точное совпадение: ${targetYear} год</div>
           <div class="bento-grid" style="margin-bottom:16px;">
-            ${exactEvents.map((ev) => renderWikiCard(ev, true)).join('')}
+            ${exactEvents.map((ev) => renderWikiCard(ev, true, datePrefix)).join('')}
           </div>
           ${
             otherEvents.length
@@ -863,7 +867,7 @@ function renderBentoWorkspace() {
               <summary style="cursor:pointer;font-weight:600;color:var(--text-secondary);margin-bottom:10px;">
                 Другие события этой даты (${ddStr}.${mmStr}) в мировой истории (${otherEvents.length})
               </summary>
-              <div class="bento-grid">${otherEvents.map((ev) => renderWikiCard(ev, false)).join('')}</div>
+              <div class="bento-grid">${otherEvents.map((ev) => renderWikiCard(ev, false, datePrefix)).join('')}</div>
             </details>
           `
               : ''
@@ -876,17 +880,17 @@ function renderBentoWorkspace() {
               : ''
           }
           <div class="bento-grid" style="margin-bottom:16px;">
-            ${otherEvents.map((ev) => renderWikiCard(ev, false)).join('')}
+            ${otherEvents.map((ev) => renderWikiCard(ev, false, datePrefix)).join('')}
           </div>
         `
         }
 
         ${
-          wl.births.length
+          sortedBirths.length
             ? `
           <p class="eyebrow" style="margin-bottom:8px;">ЛЮДИ ЭТОЙ ДАТЫ: КТО РОДИЛСЯ В ЭТОТ ДЕНЬ</p>
           <div class="people-grid">
-            ${wl.births
+            ${sortedBirths
               .map(
                 (b, idx) => `
               <button type="button" class="person-card wiki-person-card" data-wiki-person-idx="${idx}">
